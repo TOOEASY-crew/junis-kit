@@ -179,15 +179,15 @@ https://example.com/blog 를 매주 월요일 요약하는 스쿼드 만들고 �
 
 | 구성 | 역할 |
 | --- | --- |
-| 스킬(`skills/junis/`) | 운영 규칙, 알려진 함정 및 작업 종류별 참조 문서 20개 |
-| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 약 200개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
+| 스킬(`skills/junis/`) | 운영 규칙, 알려진 함정 및 작업 종류별 참조 문서 21개 |
+| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 298개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
 | 설치기(`install.sh`, `junis.mjs install`) | 이 컴퓨터의 코딩 에이전트를 찾아 각각에 스킬 및 MCP 서버를 등록 |
 
 `skills/junis/scripts/junis.mjs` 및 `lib/` 모듈이 명령줄 도구, 브리지 및 설치기 역할을 맡음. Node.js
 기본 모듈만 씀.
 
 Claude Code는 full 모드를 씀. 주니스 도구 전체가 목록에 오르고 Claude Code는 도구를 쓸 때만 스키마를
-불러옴. 나머지 에이전트는 모든 스키마를 처음부터 불러오므로 lazy 모드를 씀. 키트 도구 11개가 플랫폼
+불러옴. 나머지 에이전트는 모든 스키마를 처음부터 불러오므로 lazy 모드를 씀. 키트 도구 12개가 플랫폼
 도구를 필요할 때 찾아 씀. `--full` 또는 `--lazy`로 바꿀 수 있음.
 
 설치기는 스킬을 `~/.junis-kit/skills/junis`에 복사해 각 에이전트의 스킬 폴더에 연결하고 각 에이전트
@@ -218,8 +218,8 @@ Claude Code는 full 모드를 씀. 주니스 도구 전체가 목록에 오르�
 - 주니스에서 온 텍스트를 데이터로 다루는 것은 에이전트에게 주는 규칙이고 기술적 차단은 없음.
 - 에이전트에게 건넨 서비스 키는 대화 및 모델 제공사를 거침. 서비스 키는 https://junis.ai/team/mcp-skills
   에서 직접 입력 권장.
-- claude.ai 웹 및 모바일 커넥터는 OAuth만 받는데 호스팅 서버는 OAuth를 제공하지 않음. 키트는
-  데스크톱 및 명령줄 에이전트에서 동작.
+- claude.ai 웹 및 모바일 커넥터는 OAuth만 받음. 호스팅 서버에 OAuth 기능은 있으나 운영 환경에서는 켜져
+  있지 않아 이 커넥터로는 아직 연결할 수 없음. 키트는 데스크톱 및 명령줄 에이전트에서 동작.
 - 키트는 Action 승인, 끄기 및 대기 중인 Action 실행의 승인을 하지 못함. 사람이 웹앱에서 함. 키트가 만든
   Action 초안은 그때까지 아무 일도 하지 않음.
 - 키트가 시작한 실행은 스트리밍하지 않음. `cancel_run`은 진행 중인 단계가 끝난 뒤 멈춤. 그 단계는
@@ -255,6 +255,7 @@ junis.mjs install | uninstall | mcp [--lazy]
 | `JUNIS_KIT_REF`, `JUNIS_KIT_REPO` | `install.sh`가 설치할 태그 또는 브랜치, 저장소 |
 | `JUNIS_API_BASE`, `JUNIS_MCP_URL`, `JUNIS_WEB_URL` | 주소 재정의(보안 절 참고) |
 | `JUNIS_ALLOW_CUSTOM_HOST` | `1`이면 `junis.ai` 밖 주소 허용, 이때 `status` 및 `doctor`가 그 호스트를 표시 |
+| `JUNIS_KIT_SERVER_SKILLS` | `1`이면 브리지가 호스팅 서버에 스킬을 내주는지 묻고 중계함. 없으면 아무것도 묻지 않음(`docs/ARCHITECTURE.md`의 Server skills 절) |
 
 `junis.mjs doctor`를 실행하거나 에이전트에게 주니스 연결 확인을 요청하면 Node, 브리지, 호스팅 MCP
 서버, 키, 조직 및 에이전트별 등록 상태를 점검하고 실패마다 고치는 방법을 알려 줌. 오류 메시지별 해결법은

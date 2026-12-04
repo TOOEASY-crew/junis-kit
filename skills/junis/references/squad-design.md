@@ -111,6 +111,14 @@ workers or fewer. Workers must not read each other's keys.
 Also use a parallel agent to send one input to several destinations at once
 (publish and back up, post to several channels).
 
+When the first worker to finish makes the others unnecessary (several
+sources searched for the same fact, or a for-each step looking for one
+match), set `exit_policy` to `"stop_siblings"` on the parallel agent and give
+`exit_loop` to the workers that can decide the work is done: the others then
+stop before their next model call. Without the setting they always run to
+the end. Values and rules are in [agent-settings.md](agent-settings.md),
+"Stopping a parallel agent early".
+
 ### 4. List, then process one by one
 
 ```

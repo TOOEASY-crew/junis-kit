@@ -9,7 +9,7 @@ reports, product data, drawings, a database.
 - Knowledge (Second Brain): is it on, personal knowledge, the API, fitting
   the knowledge map, how the graph changes, live dashboards and custom
   front-ends, reading states, asking, questions that name no item, recall
-  checks, agent notes, limits and cost
+  checks, reading around a passage, agent notes, limits and cost
 - Document stores (RAG)
 - Uploading local files
 - Writing documents that search well
@@ -76,6 +76,21 @@ show the state (queued → reading → organizing → ready | failed) and `knowl
 re-runs a failed one; `knowledge_ingest_and_wait(files|url)` does add + poll in one call
 (≤120 s, then poll `knowledge_source`). Reading, organizing, the knowledge map (ontology) and the
 graph are built automatically after ingest — nothing else to configure.
+
+Adding a source asks for a confirmation first. Reading a source calls a model many
+times, and each call is charged its token usage plus a platform fee, with no cap per
+run. So the first call adds nothing and answers with an estimate: a tool returns
+`{"status": "confirm_cost", "estimate": {...}}`, and the External API answers 422
+`ingest_confirm_required` with the same `estimate` (`model_calls`, `tokens_usd`,
+`platform_fee_usd`, `total_usd`; for a web page or a database the size is not known in
+advance, so `known` is false and only `platform_fee_per_call_usd` is given). Show the
+estimate to the user, and only after they agree send the same request again with
+`confirm_cost: true`. When the organization's credit is below the estimate the answer is
+402 `insufficient_credit` and nothing starts. A JSON API source and a graph import call
+no model and need no confirmation. Reading a source again asks the same way:
+`knowledge_source_retry` (`POST /brain/sources/{id}/retry?confirm_cost=true`) on a
+source a model reads returns the estimate first; a retry of a JSON API source starts
+at once, as before.
 
 Every Knowledge endpoint of the External API is also a tool:
 - Knowledge map: `knowledge_map`, `knowledge_map_presets`, `knowledge_map_preset_preview`,
@@ -228,7 +243,7 @@ Use `junis_api` or the `api` command. Paths are under `/brain`.
 | Change the map | "Fitting the knowledge map" below |
 | Search | `GET /brain/search?q=…` |
 | Answer with citations | `POST /brain/answer` with `{"question": "…"}` (up to 500 characters; see "Asking"); optional `"scope": "global"` for organization-wide questions, `"as_of": "YYYY-MM-DD"`, `"max_citations"` (up to 52, default 12) |
-| Trace a citation to its text and page | `GET /brain/evidence/<chunk_id>` |
+| Trace a citation to its text and page | `GET /brain/evidence/<chunk_id>`; `?before=1&after=1` (each 0 to 3) adds the passages just before and after it in the same document, under `neighbors` |
 | Entities | `GET /brain/entities?q=…`, or `?type=Equipment&limit=200` for 200 entities of a kind and `&offset=200`, `400`, … (up to 5,000) for the rest (or `/brain/graph/snapshot?types=Equipment` in one call); `?entity_id=<id>` adds that entity's relations and mentions (read `entity`, not `items`) |
 | How two things are connected | `GET /brain/graph/path?from=…&to=…` (`max_hops` up to 10, `direction`, `predicates`, `as_of`) |
 | What surrounds one thing | `GET /brain/graph/neighbors?name=…` (`hops` 1–4, default 2; `direction` `any`, `downstream`, `upstream`, `out`, `in`; `predicates`; `limit` up to 200; `as_of`; `exclude=CL-102,CL-103` does not expand past those tags, for comparing a valve open and closed). An edge carries `qualifiers`, the values stated on that relation (for example `since: 2024-03`), only where the knowledge map declares properties on the relation and a value was read |
@@ -371,10 +386,10 @@ connects and rejects those items on every sync. So check first, then fit:
 Property definitions. A kind may declare `property_defs` for its properties
 (`knowledge_map` shows them). They are part of the knowledge map and are
 saved with the whole map: an owner or admin edits them in the map editor at
-`https://junis.ai/team/knowledge`, in each kind's details. No tool here saves
-a whole map, and `knowledge_map_extend` only adds kinds, relations and
-properties, so put this step in the user's part. They check and count; they
-never change a value:
+`https://junis.ai/team/knowledge`, in each kind's details, or you replace the
+whole map through the API ("Replacing the whole map" below);
+`knowledge_map_extend` only adds kinds, relations and properties. They check
+and count; they never change a value:
 
 - `type`, `length` and `required` are compared with each value read at ingest
   and the mismatches are only counted in the ingest report. Placeholders such
@@ -402,6 +417,30 @@ locations with a `geo_point` location, for live boards).
 - For plant material, apply the preset before the first upload and import
   drawing graphs before the manuals. Otherwise skip presets: the first source
   drafts a map.
+
+### Replacing the whole map
+
+`knowledge_map_extend` only adds. To remove a kind or relation, rename one, or
+swap in a map of your own, replace the whole map in two steps through the
+External API (an admin key with `brain:manage`):
+
+1. Read the map (`knowledge_map`) and write the complete new lists: every kind and
+   relation you want to keep, plus the changes. Anything left out is removed from the map.
+2. `POST /brain/ontology/preview` with `{"entity_types": [...], "predicates": [...]}`.
+   It writes nothing and returns `diff` (added, removed and changed kinds and relations),
+   `existing_knowledge` (how many entities and relations already sit under what would be
+   removed), `fits` and `errors` (the map limits), `requires_approval`, and a `confirm_token`.
+3. Show the user what would be removed and changed. After they agree, send
+   `PUT /brain/ontology` with the same two lists and that `confirm_token`.
+
+The token belongs to exactly that preview: 422 `confirm_token_required` without it, and
+409 `preview_changed` when the map changed in between or the lists differ — preview again.
+Replacing the map never deletes knowledge that was already extracted; it changes what is
+extracted from now on, and the new map is a new version that an admin can compare and
+restore on the Knowledge page. In an organization that requires approval for map changes
+the answer is `pending_approval` and a person approves it in the web app. Re-reading
+existing documents with the new map is a separate, billed step
+(`knowledge_map_cost_estimate` first).
 
 ### How the graph changes over time
 
@@ -628,6 +667,20 @@ The same through `junis_api`: `/brain/recall-checks` (`GET`, `POST` to save,
 after Knowledge changes, once ingest has gone quiet, at most once an hour;
 each run is billed the same way.
 
+### Reading around a passage
+
+An agent that finds a passage with `brain_search` sees only that passage. Where
+an owner or admin turns it on (off by default), orchestrators with the
+Knowledge tools also get `brain_read`, an agent tool inside Junis that reads
+the passages around a `chunk_id` it already has. In the web app it is the
+"Read around passages" card under Agents at `https://junis.ai/team/knowledge`.
+Through the API, `GET /brain/settings/read-passages` shows
+`{enabled, available}` (`available: false`: switched off on the server), and
+`PUT` with `{"enabled": true}` turns it on for the whole organization from the
+next turn, so ask first (admin key; 409 `feature_disabled` while it is
+switched off on the server). The same reading for your own client is the
+`before` and `after` of `GET /brain/evidence/<chunk_id>` above.
+
 ### Agent notes
 
 Where an owner or admin allows it, the orchestrator can submit notes into
@@ -651,9 +704,12 @@ changes it for the whole organization, so ask first.
   adds a third, so send about 15 MB of files per request; larger files go
   through the web page (20 MB per file, 100 MB per upload).
 - Uploading a file name that exists needs `"mode"` (`replace` or `add`), otherwise 409 listing the duplicates.
-- Reading and building the graph costs credits; searching is cheap; each
-  answer is a billed model call (see the pricing page for the rate), and a
-  weak first answer may get a second lookup and model call, also billed.
+- Reading and building the graph costs credits: every model call while a source
+  is read is charged its token usage at the Junis usage rate plus a platform fee
+  per call, and reading has no cap per run, which is why adding a source shows an
+  estimate first ("Putting data in" above). Searching is cheap; each answer is a
+  billed model call (see the pricing page for the rates and the fee), and a weak
+  first answer may get a second lookup and model call, also billed.
 - Questions, answers and searches are logged, encrypted, for about six months.
 
 ## Document stores (RAG)

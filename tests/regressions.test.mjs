@@ -14,6 +14,7 @@ import { httpRequest } from '../skills/junis/scripts/lib/http.mjs';
 import { RemoteMcp, MODERN_PROTOCOL_VERSION } from '../skills/junis/scripts/lib/mcp-remote.mjs';
 import { expandFileReferences } from '../skills/junis/scripts/lib/args.mjs';
 import { diffSnapshots } from '../skills/junis/scripts/lib/snapshot.mjs';
+import { MAX_RESULT_CHARS, clipResult } from '../skills/junis/scripts/lib/bridge.mjs';
 
 let mock;
 before(async () => {
@@ -199,6 +200,108 @@ describe('long junis_api results are cut with a note, like tool results', () => 
       assert.match(text, /truncated \d+ characters/);
     } finally {
       await bridge.close();
+    }
+  });
+});
+
+// The old notice told every clipped result to "ask for a page (page, page_size)". Three of the hosted tools take
+// those two arguments; the guide takes neither, and read whole it is longer than the limit, so its tail was cut
+// with advice that could not be followed (2026-11-29).
+describe('a clipped result says how to get the rest with the arguments that tool really takes', () => {
+  const catalogue = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'tools-list.prod.json'), 'utf8')).result.tools;
+  const schemaOf = (name) => catalogue.find((tool) => tool.name === name).inputSchema;
+  const toolResult = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false });
+  // The whole guide as the hosted tool returns it: one object whose `content` is the guide text (about 128,000 characters).
+  const wholeGuide = () => ({ section: '', found: true, content: `# Guide\n\n${'Rule text. '.repeat(11_700)}` });
+  const noticeOf = (result) => result.content[0].text.slice(MAX_RESULT_CHARS);
+
+  test('what the notice says about the guide is what the catalogue says about it', () => {
+    const { properties } = schemaOf('get_guide');
+    assert.deepEqual(Object.keys(properties), ['section'], 'the guide is read whole or by section, and has no paging arguments');
+    assert.match(properties.section.description, /a heading to look up/);
+    assert.match(properties.section.description, /When nothing\s+matches, the result lists every section title/);
+  });
+
+  test('a result under the limit is returned as it came, the same object', () => {
+    const small = toolResult({ section: 'Rule 3', found: true, matched: ['Rule 3'], content: 'x'.repeat(5_000) });
+    const before = JSON.stringify(small);
+    for (const context of [undefined, {}, { tool: 'get_guide', schema: schemaOf('get_guide') }]) {
+      const out = clipResult(small, context);
+      assert.equal(out, small);
+      assert.equal(JSON.stringify(out), before);
+    }
+    const atLimit = { content: [{ type: 'text', text: 'y'.repeat(MAX_RESULT_CHARS) }], isError: false };
+    assert.equal(clipResult(atLimit, { tool: 'get_guide', schema: schemaOf('get_guide') }), atLimit);
+  });
+
+  test('the whole guide is cut at the same limit, and the notice says to read it by section', () => {
+    const whole = toolResult(wholeGuide());
+    const length = whole.content[0].text.length;
+    assert.ok(length > 125_000 && length < 135_000, `the test guide should be as long as the real one, got ${length}`);
+    for (const context of [{ tool: 'get_guide', schema: schemaOf('get_guide') }, { tool: 'get_guide' }]) {
+      const out = clipResult(whole, context);
+      const text = out.content[0].text;
+      assert.equal(text.slice(0, MAX_RESULT_CHARS), whole.content[0].text.slice(0, MAX_RESULT_CHARS), 'the kept part is unchanged');
+      const notice = noticeOf(out);
+      assert.match(notice, new RegExp(`truncated ${length - MAX_RESULT_CHARS} characters`));
+      assert.match(notice, /\bsection\b/);
+      assert.match(notice, /section titles/, 'how to find the headings');
+      assert.doesNotMatch(notice, /page_size|\bpage\b|\blimit\b|\boffset\b/, 'the guide has no paging arguments');
+      assert.ok(notice.length < 400, `the notice stays short, got ${notice.length} characters`);
+      assert.equal(out.structuredContent, undefined, 'a cut result carries no structured copy of the uncut data');
+    }
+  });
+
+  test('a paged tool is told its own paging arguments, by what its schema has', () => {
+    const big = toolResult({ items: ['z'.repeat(150_000)] });
+    const sessions = noticeOf(clipResult(big, { tool: 'list_sessions', schema: schemaOf('list_sessions') }));
+    assert.match(sessions, /\bpage\b/);
+    assert.match(sessions, /page_size/);
+    assert.doesNotMatch(sessions, /\bsection\b|\boffset\b/);
+    const runs = noticeOf(clipResult(big, { tool: 'list_schedule_runs', schema: schemaOf('list_schedule_runs') }));
+    assert.match(runs, /\blimit\b/);
+    assert.match(runs, /\boffset\b/);
+    assert.doesNotMatch(runs, /page_size|\bsection\b/);
+  });
+
+  test('a tool with no such argument, or one the bridge has no schema for, is not told to use arguments it lacks', () => {
+    const big = toolResult({ agent: 'z'.repeat(150_000) });
+    const none = noticeOf(clipResult(big, { tool: 'get_agent', schema: schemaOf('get_agent') }));
+    assert.match(none, /truncated \d+ characters/);
+    assert.doesNotMatch(none, /page_size|\bsection\b/);
+    const unknown = noticeOf(clipResult(big));
+    assert.match(unknown, /truncated \d+ characters/);
+    assert.match(unknown, /if the call takes them/, 'paging is offered as a possibility, not as a fact');
+  });
+
+  test('through the bridge: the whole guide in full mode and in lazy mode, and one section untouched', async () => {
+    const kitHome = await loggedInHome();
+    const guide = wholeGuide();
+    const section = { section: 'Rule 3', found: true, matched: ['Rule 3'], content: 'Rule 3 text.' };
+    mock.state.toolResults.set('get_guide', (args) => (args.section ? section : guide));
+    const full = startBridge({ env: mock.env(), kitHome });
+    const lazy = startBridge({ env: mock.env(), kitHome, lazy: true });
+    try {
+      await full.request('tools/list');
+      const cut = await full.request('tools/call', { name: 'get_guide', arguments: {} });
+      const cutText = cut.result.content[0].text;
+      assert.equal(cutText.slice(0, MAX_RESULT_CHARS), JSON.stringify(guide).slice(0, MAX_RESULT_CHARS));
+      assert.match(cutText.slice(MAX_RESULT_CHARS), /truncated \d+ characters/);
+      assert.match(cutText.slice(MAX_RESULT_CHARS), /\bsection\b/);
+      assert.doesNotMatch(cutText.slice(MAX_RESULT_CHARS), /page_size/);
+
+      const one = await full.request('tools/call', { name: 'get_guide', arguments: { section: 'Rule 3' } });
+      assert.equal(one.result.content[0].text, JSON.stringify(section));
+      assert.deepEqual(one.result.structuredContent, section);
+
+      const lazyCut = await lazy.request('tools/call', { name: 'junis_read_tool', arguments: { name: 'get_guide', arguments: {} } });
+      assert.match(lazyCut.result.content[0].text.slice(MAX_RESULT_CHARS), /\bsection\b/);
+      const lazyOne = await lazy.request('tools/call', { name: 'junis_read_tool', arguments: { name: 'get_guide', arguments: { section: 'Rule 3' } } });
+      assert.equal(lazyOne.result.content[0].text, JSON.stringify(section));
+    } finally {
+      mock.state.toolResults.delete('get_guide');
+      await full.close();
+      await lazy.close();
     }
   });
 });

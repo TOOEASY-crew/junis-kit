@@ -60,7 +60,38 @@ function readBody(request) {
   });
 }
 
-export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraTools = [], silentAnswer = false, personalKnowledge = false } = {}) {
+// The hosted server's skills (JUNIS_MAGIC_SKILLS=1 on the server): answers shaped like the
+// real server's wire, captured in-process on 2026-11-30 (server/discover, resources/*, skills/list, skills/get).
+// The files are small stand-ins; GUIDE is longer than the bridge's 100,000-character limit like the real guide.
+const MODERN_VERSION = '2026-07-28';
+const UPSTREAM_INFO = { 'io.modelcontextprotocol/serverInfo': { name: 'Junis AI Platform', version: '2.10.0' } };
+export const MOCK_GUIDE = `# Junis AI Platform — guide\n\n${'Rules and tools. '.repeat(7600)}`;
+export const MOCK_SKILL_FILES = {
+  'skill://junis-demo/SKILL.md': '---\nname: junis-demo\ndescription: "Build a demo squad. Use it before building one."\n---\n# junis-demo\n\nRead references/notes.md first.\n',
+  'skill://junis-demo/references/notes.md': 'Notes — 메모 with non-ASCII text.\n',
+  'skill://junis-other/SKILL.md': '---\nname: junis-other\ndescription: "Another skill."\n---\n# junis-other\n',
+};
+function sha256(text) {
+  return `sha256:${crypto.createHash('sha256').update(text, 'utf8').digest('hex')}`;
+}
+function skillEntry(uri) {
+  const root = uri.slice(0, -'SKILL.md'.length);
+  const name = root.slice('skill://'.length, -1);
+  const description = /description: "([^"]*)"/.exec(MOCK_SKILL_FILES[uri])[1];
+  const resources = Object.keys(MOCK_SKILL_FILES)
+    .filter((file) => file.startsWith(root))
+    .map((file) => ({ uri: file, digest: sha256(MOCK_SKILL_FILES[file]), size: Buffer.byteLength(MOCK_SKILL_FILES[file]) }));
+  return { uri, frontmatter: { name, description }, resources };
+}
+// The receiving side of SEP-2243's header encoding (=?base64?…?= for values that are not plain printable ASCII).
+function decodeHeader(value) {
+  const match = /^=\?base64\?(.*)\?=$/.exec(value || '');
+  return match ? Buffer.from(match[1], 'base64').toString('utf8') : value;
+}
+
+export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraTools = [], silentAnswer = false, personalKnowledge = false, serverSkills = false, discover = null } = {}) {
+  // `serverSkills`: the hosted server serves its guide as skills (resources + the skills extension in server/discover).
+  // `discover`: replaces the server/discover result (capabilities a later server may advertise), or a function (req) => {status, body}.
   // `personalKnowledge`: the platform knows `space=me` and says which Knowledge it used; without it the query is ignored (an older platform).
   // `extraTools` stands for tools the platform added after the kit was written.
   const catalogue = [...baseCatalogue, ...extraTools];
@@ -91,7 +122,12 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     datastores: {},
     toolAccess: {},
     sessions: new Map(),
+    toolResults: new Map(),
     requests: [],
+    // Every MCP request: method, the protocol and Mcp-Name headers, params.
+    mcpCalls: [],
+    serverSkills,
+    directoryRead: false,
     runDelayMs,
     dropAfterMs,
     // A turn that ends without writing an answer (a failure after the user message).
@@ -317,6 +353,8 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     if (!state.organizations.some((org) => org.id === organizationId)) {
       throw new Error('Junis API error 403: Not a member of this organization');
     }
+    // A test's own answer for one tool (`state.toolResults.set(name, (args) => data)`), e.g. a result over the bridge's size limit.
+    if (state.toolResults.has(name)) return state.toolResults.get(name)(args);
     const agents = state.agents[organizationId] || [];
     if (name === 'list_agents') return { items: agents, count: agents.length };
     if (name === 'create_agent') {
@@ -351,6 +389,64 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
       response.writeHead(202).end();
       return;
     }
+    const modernRequest = request.headers['mcp-protocol-version'] === MODERN_VERSION;
+    state.mcpCalls.push({ method: message.method, protocol: request.headers['mcp-protocol-version'], mcpName: request.headers['mcp-name'], params: message.params || {} });
+    // The real server answers a modern request's errors as plain JSON with an HTTP status (404 unknown method, 400 bad params).
+    const fail = (status, error) => {
+      response.writeHead(modernRequest ? status : 200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error }));
+    };
+    const modernReply = (result) => reply({ result: { cacheScope: 'private', ...result, resultType: 'complete', ttlMs: 0, _meta: UPSTREAM_INFO } });
+    if (message.method === 'server/discover') {
+      if (typeof discover === 'function') {
+        const out = await discover(request);
+        response.writeHead(out.status || 200, { 'Content-Type': 'application/json' });
+        response.end(typeof out.body === 'string' ? out.body : JSON.stringify({ jsonrpc: '2.0', id: message.id, ...out.body }));
+        return;
+      }
+      const extensions = { 'io.modelcontextprotocol/ui': {}, ...(state.serverSkills ? { 'io.modelcontextprotocol/skills': state.directoryRead ? { directoryRead: true } : {} } : {}) };
+      return reply({
+        result: discover || {
+          _meta: UPSTREAM_INFO,
+          ttlMs: 0,
+          cacheScope: 'private',
+          supportedVersions: [MODERN_VERSION],
+          capabilities: { logging: {}, prompts: { listChanged: false }, resources: { subscribe: false, listChanged: false }, tools: { listChanged: false }, extensions },
+          resultType: 'complete',
+          instructions: 'mock',
+        },
+      });
+    }
+    // Resources are served with skills off too (the guide), like the real server.
+    if (message.method === 'resources/list') {
+      const resources = [{ uri: 'junis://guide', name: 'guide', mimeType: 'text/markdown', description: 'Junis platform guide.' }];
+      if (state.serverSkills) for (const uri of Object.keys(MOCK_SKILL_FILES)) resources.push({ uri, name: uri, mimeType: 'text/markdown' });
+      return modernRequest ? modernReply({ resources }) : reply({ result: { resources } });
+    }
+    if (message.method === 'resources/templates/list') return modernRequest ? modernReply({ resourceTemplates: [] }) : reply({ result: { resourceTemplates: [] } });
+    if (message.method === 'resources/read') {
+      const uri = message.params?.uri;
+      if (modernRequest && decodeHeader(request.headers['mcp-name']) !== uri) {
+        return fail(400, { code: -32020, message: "mcp-name header does not match the request body's 'uri' parameter" });
+      }
+      const text = uri === 'junis://guide' ? MOCK_GUIDE : state.serverSkills ? MOCK_SKILL_FILES[uri] : undefined;
+      if (text === undefined) return fail(400, { code: -32602, message: `Resource not found: '${uri}'`, data: { uri } });
+      const contents = [{ uri, mimeType: 'text/markdown', text }];
+      return modernRequest ? modernReply({ contents }) : reply({ result: { contents } });
+    }
+    if (message.method === 'resources/directory/read' && state.serverSkills && state.directoryRead) {
+      const prefix = `${message.params?.uri}/`;
+      const resources = Object.keys(MOCK_SKILL_FILES).filter((uri) => uri.startsWith(prefix) && !uri.slice(prefix.length).includes('/')).map((uri) => ({ uri, name: uri.slice(prefix.length) }));
+      return modernReply({ resources });
+    }
+    if ((message.method === 'skills/list' || message.method === 'skills/get') && state.serverSkills) {
+      if (!modernRequest) return reply({ error: { code: -32601, message: `Method '${message.method}' is not available at protocol version '${request.headers['mcp-protocol-version']}'.` } });
+      if (message.method === 'skills/list') return modernReply({ skills: Object.keys(MOCK_SKILL_FILES).filter((uri) => uri.endsWith('/SKILL.md')).map(skillEntry) });
+      const uri = message.params?.uri;
+      if (!MOCK_SKILL_FILES[uri] || !uri.endsWith('/SKILL.md')) return fail(400, { code: -32602, message: `Unknown skill URI: ${uri}` });
+      return modernReply({ skill: skillEntry(uri) });
+    }
+    if (modernRequest && /^(skills|resources)\//.test(message.method)) return fail(404, { code: -32601, message: 'Method not found', data: message.method });
     if (message.method === 'initialize') {
       return reply({ result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'Mock Junis', version: '0' }, instructions: 'mock' } });
     }

@@ -103,27 +103,45 @@ up to five hours, and you read its session afterwards.
 
 When only the platform's own tools are available (no `junis_run`), use
 `start_run(message, organization_id, agent_id?, session_id?, on_behalf_of?)`
-and `get_run(session_id, organization_id)`. They do the same job as
-`junis_run` and `junis_run_status`. Always pass `organization_id`: without it
-they act in the key's default organization.
+and `get_run(session_id, organization_id, started_at?)`. They do the same job
+as `junis_run` and `junis_run_status`. Always pass `organization_id`: without
+it they act in the key's default organization.
 
 - `start_run` returns within about 15 seconds with `running`, `completed` (the
-  answer is in `result`), `failed`, or `starting`. Never call it twice for the
-  same work: a second call is a second, billed run.
-- Then call `get_run(session_id)` every 10 to 30 seconds.
+  answer is in `result`), `failed` (the error text is in `result`) or
+  `starting` (not visible yet: poll). Never call it twice for the same work: a
+  second call is a second, billed run.
+- Keep the `started_at` it returns and pass it to every `get_run`, unchanged,
+  when `get_run` takes a `started_at` argument (the server's version of
+  2026-11-30; an older one refuses the argument, so look at its input schema
+  first). When the value carries a UTC offset (`…+00:00`: the server started
+  the run in its background mode, the default), `get_run` ignores the turns
+  before this run and reports a run that broke after it was accepted as
+  `failed`, with `outcome` (`failed`, `timed_out`, `interrupted` or
+  `cancelled`). A value without an offset (the mode is off on that server)
+  changes nothing.
+- Then call `get_run` every 10 to 30 seconds.
+- In the background mode the platform stops a run after 118 minutes; `get_run`
+  with `started_at` then reports `failed` with `outcome` `timed_out`. Work
+  that may take longer belongs in a `once` schedule (above).
+- `completed` with an empty `result` means the run ended without writing an
+  answer (normal for a squad that acts only through tools); in the
+  background mode `outcome` is then `no_reply` and a `note` says so.
 - Pass a `session_id` only to continue a session of your own. Leave
   `agent_id` empty for the orchestrator.
 
 | `get_run` status | Treat as |
 | --- | --- |
 | `running` | `running` |
-| `completed` | `completed`. Trust it only after you have seen `running`: right after `start_run` on an existing session, the previous answer can show as completed. |
-| `pending` | `running` with `starting: true` |
+| `completed` | `completed`. With a `started_at` that has a UTC offset it is this run's answer. Without one, trust it only after you have seen `running`: right after `start_run` on an existing session, the previous answer can show as completed. |
+| `failed` | `failed` (only with a `started_at` that has an offset). `result` holds the reason; a partial answer may be in the session (`get_session_messages`) |
+| `pending` | `running` with `starting: true`. Still `pending` (or `not_found`, or only an earlier turn) five minutes after `start_run`: the run did not start |
 | `no_reply` | `finished_without_text` |
-| `timed_out` | `timed_out` |
+| `timed_out` | `timed_out`: the status stopped reporting the run after 120 minutes; it may still be going |
 | `not_found` | Wrong id, or a session of another user |
 
-`get_guide` returns the platform's built-in guide. Where it disagrees with this
+`get_guide` returns the platform's built-in guide (a server that serves
+skills offers the same text as `junis-…` skills). Where it disagrees with this
 skill, follow the skill.
 
 ## Starting a run from an event
@@ -198,6 +216,18 @@ Services that can only send their own fixed webhook (payment, form or alert
 services) cannot add the key or this message format. Put a small relay in
 between (an automation tool or a short serverless function) that does the same
 steps.
+
+A relay that calls the External API itself instead of the kit can send
+`"background": true` in the body of `POST /v1/chat/completions` (or
+`/agents/<id>/completions`) with an `Idempotency-Key: <event delivery id>`
+header. The platform answers `202` at once with `session_id`, `started_at`
+and the links to poll, and the same key with the same request within 24 hours
+returns that stored answer (`X-Junis-Idempotency: replayed`) instead of a
+second run; the same key with a different request is 422
+`idempotency_key_reused`, and `X-Junis-Idempotency: unavailable` means the
+platform could not store the key and a resend starts another run. Such a run
+is stopped after 118 minutes. Read it
+like any session (`session status`, `session messages`).
 
 ## Continuing a conversation
 

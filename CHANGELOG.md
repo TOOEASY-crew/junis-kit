@@ -6,6 +6,65 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- Documents for the platform of 2026-12-03: `references/agent-settings.md`
+  and `references/squad-design.md` describe `exit_policy` on a parallel agent
+  (`"stop_siblings"`: when one direct member calls `exit_loop` the others stop
+  before their next model call; the default is unchanged, they run to the
+  end), set as the External field or with `create_agent` / `update_agent`
+  where the tool lists it; `references/partner-accounts.md` lists
+  `last_turn_started_at` in the session status answer.
+
+- The bridge relays the hosted server's skills (Skills over MCP, SEP-2640:
+  `skills/list`, `skills/get`, `resources/list`, `resources/read`,
+  `resources/templates/list`, and `resources/directory/read` when offered) to
+  clients that read them, such as Claude Code with the Skills extension. It is
+  opt-in: with `JUNIS_KIT_SERVER_SKILLS` unset the bridge sends no extra
+  request and its handshake waits for nothing (the default is to flip once the
+  hosted server serves skills). With `JUNIS_KIT_SERVER_SKILLS=1` it
+  asks the server's `server/discover` once per connection (3-second limit)
+  and offers `resources` and the skills extension only when the server
+  declares both. The server's switch (`JUNIS_MAGIC_SKILLS`) is off by
+  default; with it off, or with the server slow or unreachable, the handshake,
+  the tool list, every tool call and the "Method not found" answers are byte
+  for byte as before (`tests/server-skills.test.mjs`). Resource text over
+  100,000 characters is cut with a note like a tool result; server errors
+  keep their code, message and data. A resource read now sends the `Mcp-Name` header
+  that a 2026-07-28 server requires. MCP Tasks are not relayed (the server has
+  none) and an unknown capability is ignored. The folder skill is unchanged.
+
+- Documents for the platform of 2026-11-29 and 2026-11-30:
+  `references/running.md` describes `start_run` and `get_run` as the server
+  has them from its 2026-11-30 version, with a check for an older server
+  (`started_at` passed to `get_run`, the `failed` status with
+  `outcome`, the 118-minute limit of background runs, when `completed` can be
+  trusted) and External background runs with `Idempotency-Key` for event
+  relays; `references/knowledge.md` the passages around a citation
+  (`?before=&after=` on `/brain/evidence`, the `brain_read` agent tool and
+  `/brain/settings/read-passages`); `references/connections.md` approved MCP
+  server instructions (still being revised), "Find MCP tools on demand", skill
+  export, and that MCP tools reach the model without a platform prefix (it
+  said `<platform_id>_<tool>`, which the platform does not do);
+  `docs/ARCHITECTURE.md` the compact endpoint `/compact/mcp` for clients
+  without the kit, the server's skills switch and the relay.
+
+- A tool result the bridge cuts at 100,000 characters now says how to get the
+  rest with the arguments that tool really takes, read from its input schema
+  (`page` and `page_size`, `limit` and `offset`, `cursor`, `after`, `before`).
+  Before, every cut said "ask for a page (page, page_size)", which three of
+  the hosted tools accept. `get_guide` read whole is about 130,000 characters,
+  so its last part was cut with advice it could not follow; the notice now
+  says to read the guide by `section` and that an unknown section returns the
+  section titles. The limit and results under it are unchanged.
+
+- Documents: the hosted catalogue is 298 tools (about 444 KB of tool JSON),
+  lazy mode has 12 kit tools (`junis_wiki` was missing from the lists in
+  `GEMINI.md` and `docs/ARCHITECTURE.md`), the skill has 21 reference files and
+  the hosted guide is about 128,000 characters. The hosted server has OAuth
+  support that is not switched on in production; the documents no longer say
+  it has none. `tests/skill.test.mjs` now computes these counts from the
+  catalogue fixture, the bridge and the reference folder and fails when a
+  document states another number.
+
 - Apps and games on published pages (platform changes of 2026-11-25 to 2026-11-27).
   `references/publishing.md` and the bundled `space-builder` skill now say:
   every agent that writes replies gets the built-in `space_app_guide` tool, so a new

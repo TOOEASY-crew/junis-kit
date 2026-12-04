@@ -69,9 +69,15 @@ below.
 
 When the user asks for the best or the cheapest model, show the candidates from
 the live list with their provider and recommended flag, state which you would
-pick and why, and let them decide. You cannot see prices: they are at
-`https://junis.ai/subscription` → "Model Token Pricing", and the payer's
-spending by model is at `https://junis.ai/usage`.
+pick and why, and let them decide. Prices: when the live list carries
+`usage_rates` for a model, those are its Junis usage rates in USD per 1M tokens
+(`input`, `output`, `cache_read`, `cache_write`, and `long_context` with its own
+rates for a call whose input passes `above_input_tokens`), and the list's
+`platform_fee` is the fee each model call carries and its cap per run. The same
+table is at `https://junis.ai/subscription` → "Model Usage Rates", and the
+payer's spending is at `https://junis.ai/usage`. A squad that makes many small
+model calls pays the per-call fee many times: prefer fewer, larger steps when
+the result is the same.
 
 ## Rules by family
 

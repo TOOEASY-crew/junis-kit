@@ -35,6 +35,14 @@ export function toolTimeoutMs(name) {
 // the modern revision and clears the pin.
 const protocolByUrl = new Map();
 
+// An Mcp-Name value as SEP-2243 sends it: verbatim when it is printable ASCII without edge spaces,
+// otherwise the UTF-8 bytes in base64 inside =?base64?…?= (how the server reads it back).
+export function headerValue(value) {
+  const text = String(value);
+  if (/^[\x20-\x7E]*$/.test(text) && text === text.trim() && !/^=\?base64\?.*\?=$/.test(text)) return text;
+  return `=?base64?${Buffer.from(text, 'utf8').toString('base64')}?=`;
+}
+
 export class RemoteMcp {
   constructor({ url, apiKey = '', organizationId = '' }) {
     this.url = url;
@@ -59,6 +67,8 @@ export class RemoteMcp {
     if (this.protocol === 'modern' && method) {
       headers['Mcp-Method'] = method;
       if (method === 'tools/call' && params?.name) headers['Mcp-Name'] = String(params.name);
+      // SEP-2243 names the resource too; the server refuses a read whose header does not match its uri.
+      else if (method === 'resources/read' && typeof params?.uri === 'string') headers['Mcp-Name'] = headerValue(params.uri);
     }
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
     // The server forwards this header verbatim; a name or slug here produces a
@@ -117,6 +127,9 @@ export class RemoteMcp {
         status: response.status,
       });
       err.unsupportedProtocol = body?.error?.code === UNSUPPORTED_PROTOCOL || (response.status === 400 && /unsupported protocol version/i.test(String(message)));
+      // A 2026-07-28 server sends JSON-RPC errors with an HTTP status; the error itself, for callers that
+      // relay it (not part of toJSON, so tool results read as before).
+      if (body?.error && Number.isInteger(body.error.code)) err.rpcError = body.error;
       throw err;
     }
 
@@ -134,6 +147,7 @@ export class RemoteMcp {
         detail: reply.error,
       });
       err.unsupportedProtocol = reply.error.code === UNSUPPORTED_PROTOCOL;
+      err.rpcError = reply.error;
       throw err;
     }
     // A stateless (2026-07-28) result says what it is; anything but 'complete' asks for input the kit cannot give.

@@ -47,7 +47,8 @@ See the table in [onboarding.md](onboarding.md), "Access errors". In short:
 | Message contains | The user must |
 | --- | --- |
 | `subscription_required`, `no_subscription`, `invalid_plan` | Subscribe at `https://junis.ai/subscription` |
-| `insufficient_credits` | Buy credits at `https://junis.ai/subscription`; when the message mentions organization credits or `billing_role: member`, the owner adds them |
+| `insufficient_credits` | Buy credits at `https://junis.ai/subscription`; when the message mentions organization credits or `billing_role: member`, the owner adds them. "Unpaid usage has reached the limit" (an organization that connected Claude org billing runs while short of credit, up to that limit) has the same remedy: add credits, then run again |
+| 422 `ingest_confirm_required` when adding or re-reading a Knowledge source | Not an error to work around: it carries the cost estimate. Show it to the user and resend with `confirm_cost: true` after they agree ([knowledge.md](knowledge.md)) |
 | `insufficient_scopes` | Personal key: add the missing permissions ("Add permissions" on the API keys page), or connect again with browser login. Organization key (partner): make a new key at `https://junis.ai/admin/dashboard` → API Keys with the permissions picked |
 | "admin or owner access required" | Get the role from an owner or admin of the organization |
 | `rate_limit_exceeded` | Wait; you must not retry in a loop |

@@ -315,6 +315,7 @@ Planning the same file again after applying shows no changes.
 | `confirm_tool_unreachable` | An agent with a confirmation list sits under a workflow agent or is called as a tool, where nobody can approve | Take the tools off its list, or move it where people talk to it |
 | `loop_no_exit` | No agent under the loop has `exit_loop`, so it always runs every round | Give the last child `exit_loop` |
 | `transfer_handoff_gemini` | A direct sub-agent reads the `{output_key}` of a Gemini 3.7 or 3.8 parent, which writes no text when it hands over | Pass the result with a `SEQUENTIAL_AGENT` |
+| `parallel_exit_never_triggers` | A parallel agent has `exit_policy: "stop_siblings"` but none of its members has the `exit_loop` tool, so the setting never takes effect | Give `exit_loop` to the member that decides the work is done, or clear `exit_policy` |
 
 The same codes appear under `structure_warnings` in
 `get_agent_effective_config`. They never block a save.

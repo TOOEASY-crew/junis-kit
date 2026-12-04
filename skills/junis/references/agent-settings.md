@@ -100,6 +100,7 @@ linked; the approval page refuses it. Turn it on only when the user asks.
 | --- | --- | --- |
 | Sequential | none | Children run in `order_index` order. |
 | Parallel | `map_config`, default none | Without it, children run together. With it, the single child runs once per item of a list. See "Step settings". |
+| Parallel | `exit_policy`, default none | Without it, the other children run to the end when one calls `exit_loop`. With `"stop_siblings"` they stop before their next model call. See "Stopping a parallel agent early". |
 | Loop | `max_iterations`, default 10 | Set it explicitly: 3 for review loops, 1.2 to 1.5 times the item count for processing loops. |
 
 Containers need no model and ignore `instruction` and `output_key`. A container
@@ -158,6 +159,44 @@ patterns 4a and 4b.
   clone has no sub-agents, so a cloned for-each agent needs its worker added.
   A squad file lists the settings only on agents that use them; write `null`
   to remove one.
+
+### Stopping a parallel agent early
+
+`exit_policy` on a `PARALLEL_AGENT` (plain or for-each) says what happens to
+the other members when one direct member calls `exit_loop`. Use it when the
+first member to finish makes the rest unnecessary: several sources searched
+for the same fact, or a for-each step that looks for one match.
+
+| Value | When a direct member calls `exit_loop` |
+| --- | --- |
+| not set (default) | Only that member ends. The others run to the end. |
+| `"stop_siblings"` | The others skip their next model call and end without text. A for-each step runs no later batch. |
+
+- A model call or tool already running is not cut short: it finishes and is
+  billed as usual. What is saved is the calls after it.
+- At least one direct member (in a for-each step, the worker) needs
+  `exit_loop` in its `tools`. An `exit_loop` called further down, by a child
+  of a loop or sequential member, only ends its own loop. With no such
+  member the setting never takes effect: the `PUT` response says so under
+  `warnings`, and `squad_plan` reports `parallel_exit_never_triggers`.
+- A stopped member writes nothing to its `output_key`; the key keeps its
+  previous value. Read it as `{key?}`. In a for-each step an item that was
+  stopped or never started is `null`, or
+  `{"_item_error": true, "index": <position from 0>, "error": "stopped"}`
+  with `"on_item_error": "entry"`.
+- Have the member that calls `exit_loop` leave its result as text or in
+  `final_report`. If it ends without text and the others are stopped, the
+  parallel agent returns no text.
+- Set it as the External field `exit_policy`: `junis_api` / `api PUT
+  /management/agents/<agent id>` with the body
+  `{"exit_policy": "stop_siblings"}` (also on `POST /management/agents`), or
+  with `create_agent` / `update_agent` when the tool lists the parameter.
+  Omitting it or sending `null` leaves the stored value alone, `""` clears
+  it, and any other value is refused with 422. On another agent type it is
+  not stored and the response says so under `warnings`.
+- `get_agent` returns `exit_policy` as `null` or `"stop_siblings"`.
+  `clone_agent`, squad files and version rollback carry it. A squad file
+  lists it only on agents that use it; write `null` to remove it.
 
 ## Structured output
 

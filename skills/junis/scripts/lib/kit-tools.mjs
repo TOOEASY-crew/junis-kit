@@ -63,6 +63,12 @@ export async function loadRemoteTools(profile, { refresh = false, signal } = {})
   return tools;
 }
 
+// The input schema of a platform tool from the catalogue already in memory,
+// or null. It never fetches: the caller only words a notice with it.
+export function cachedToolSchema(name) {
+  return toolCache.tools.find((tool) => tool.name === name)?.inputSchema || null;
+}
+
 export function resetToolCache() {
   toolCache = { url: '', at: 0, tools: [] };
 }

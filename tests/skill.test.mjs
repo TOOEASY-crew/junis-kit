@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { REPO, SKILL_DIR } from './helpers/harness.mjs';
 import { lintInstruction } from '../skills/junis/scripts/lib/lint.mjs';
+import { KIT_TOOLS } from '../skills/junis/scripts/lib/bridge.mjs';
 
 const skillText = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8');
 const frontmatterText = /^---\n([\s\S]*?)\n---\n/.exec(skillText)[1];
@@ -202,6 +203,100 @@ describe('reference files', () => {
         const errors = result.findings.filter((finding) => finding.level === 'error');
         assert.deepEqual(errors, [], `${file}: an example instruction would break an agent`);
       }
+    }
+  });
+});
+
+// Numbers the documents state about the kit and the hosted catalogue. Each is computed here from its source of
+// truth, so a refreshed catalogue fixture, a new kit tool or a new reference file fails this test until every
+// document says the new number. Write the number as digits in the exact phrases below: a spelled-out or rounded
+// number ("about 200", "twenty") is what went stale before (2026-11-29).
+describe('documents state the numbers their sources of truth give', () => {
+  const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+  const kb = (value) => Math.round(Buffer.byteLength(JSON.stringify(value)) / 1024);
+  const hostedCatalogue = JSON.parse(read(path.join('tests', 'fixtures', 'tools-list.prod.json'))).result.tools;
+  // What a lazy-mode client is sent: the kit tools without the bridge's own `modes` field.
+  const lazyTools = KIT_TOOLS.filter((tool) => tool.modes.includes('lazy')).map(({ modes, ...tool }) => tool);
+  const facts = {
+    hosted: hostedCatalogue.length,
+    hostedKb: kb(hostedCatalogue),
+    lazy: lazyTools.length,
+    lazyKb: kb(lazyTools),
+    references: references.length,
+    // The hosted guide is not in this repository, so its size cannot be computed here. It was measured from the
+    // hosted server's source (the guide text, in characters, rounded to thousands) on 2026-11-29: 127,874.
+    // Measure it again whenever the catalogue fixture is refreshed; this constant keeps every document on one figure.
+    guideK: 128,
+  };
+  const DOCUMENTS = ['README.md', 'README.ko.md', 'AGENTS.md', 'GEMINI.md', 'SECURITY.md', 'docs/ARCHITECTURE.md', 'docs/METHODOLOGY.md', 'docs/CAPABILITIES.md'];
+
+  test('the sources of truth are readable', () => {
+    assert.ok(facts.hosted > 100, 'the catalogue fixture has the hosted tools');
+    assert.ok(facts.lazy >= 8, 'the kit tools of lazy mode were found');
+    assert.ok(facts.references >= 10, 'the reference files were found');
+  });
+
+  test('each document says the current number, in the phrase this test reads', () => {
+    const expected = {
+      'README.md': [`${facts.references} reference files`, `(${facts.hosted} tools)`, `${facts.lazy} kit tools`],
+      'README.ko.md': [`참조 문서 ${facts.references}개`, `(도구 ${facts.hosted}개)`, `키트 도구 ${facts.lazy}개`],
+      'AGENTS.md': [`${facts.references} reference files`],
+      'docs/METHODOLOGY.md': [
+        `~${facts.hostedKb} KB tool JSON (${facts.hosted} tools)`,
+        `lazy mode: ~${facts.lazyKb} KB`,
+        `a table to ${facts.references} references`,
+        `(${facts.guideK} K-char guide on demand)`,
+        `a ${facts.guideK} K-character guide`,
+      ],
+      'docs/ARCHITECTURE.md': [
+        `~${facts.hostedKb} KB of tool JSON per session (${facts.hosted} tools in \`tests/fixtures/tools-list.prod.json\`)`,
+        `its ${facts.guideK} K-character guide`,
+        `Lazy: ${facts.lazy} kit tools`,
+        `${facts.lazy} tools cost ~${facts.lazyKb} KB against ~${facts.hostedKb} KB for the ${facts.hosted}-tool hosted catalogue`,
+      ],
+    };
+    for (const [file, phrases] of Object.entries(expected)) {
+      const text = read(file);
+      for (const phrase of phrases) assert.ok(text.includes(phrase), `${file} should say "${phrase}"`);
+    }
+  });
+
+  test('no document states a different number for the same fact', () => {
+    // [what is counted, the number that is true, how a document would state it]
+    const shapes = [
+      ['reference files', facts.references, /(\d+) reference files/g],
+      ['reference files', facts.references, /a table to (\d+) references/g],
+      ['reference files', facts.references, /참조 문서 (\d+)개/g],
+      ['kit tools', facts.lazy, /(\d+) kit tools/g],
+      ['kit tools', facts.lazy, /키트 도구 (\d+)개/g],
+      ['kit tools', facts.lazy, /(\d+) tools cost/g],
+      ['hosted tools', facts.hosted, /\((?:about |약 )?(\d+) tools\b/g],
+      ['hosted tools', facts.hosted, /(\d+)-tool hosted catalogue/g],
+      ['hosted tools', facts.hosted, /(?<!키트 )도구 (?:약 )?(\d+)개/g],
+      ['hosted catalogue KB', facts.hostedKb, /~(\d+) KB (?:of )?tool JSON/g],
+      ['hosted catalogue KB', facts.hostedKb, /against ~(\d+) KB/g],
+      ['lazy tool list KB', facts.lazyKb, /tools cost ~(\d+) KB/g],
+      ['lazy tool list KB', facts.lazyKb, /lazy mode: ~(\d+) KB/g],
+      ['hosted guide, thousand characters', facts.guideK, /(\d+) K-char(?:acter)? guide/g],
+    ];
+    // A count written as a word is not read by the shapes above, so it would go stale unnoticed.
+    const worded = /\b(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:-[a-z]+)? (?:reference files|references\b|kit tools|tools cost|hosted tools)/i;
+    for (const file of DOCUMENTS) {
+      const text = read(file);
+      for (const [what, truth, shape] of shapes) {
+        for (const match of text.matchAll(shape)) {
+          assert.equal(Number(match[1]), truth, `${file} says "${match[0]}", but the ${what} count is ${truth}`);
+        }
+      }
+      const word = worded.exec(text);
+      assert.equal(word, null, `${file}: write the count in "${word?.[0]}" as digits so this test can check it`);
+    }
+  });
+
+  test('the documents that list the kit tools name every one', () => {
+    for (const file of ['GEMINI.md', 'docs/ARCHITECTURE.md']) {
+      const text = read(file);
+      for (const tool of KIT_TOOLS) assert.ok(text.includes(tool.name), `${file} does not name the kit tool ${tool.name}`);
     }
   });
 });

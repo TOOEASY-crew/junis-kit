@@ -1,7 +1,7 @@
 # Architecture
 
 Why the kit is a skill plus a local MCP bridge plus an installer, and how the
-pieces fit. Last updated 2026-11-05.
+pieces fit. Last updated 2026-11-30.
 
 ## Goal and constraints
 
@@ -20,7 +20,7 @@ reachable by conversation. Constraints that shaped the design:
 
 | Option | Why not |
 | --- | --- |
-| Skill only, pointing agents at the hosted MCP server | Every agent's MCP config would hold the bearer key in plain text; the hosted catalogue costs ~185 KB of tool JSON per session (175 tools in `tests/fixtures/tools-list.prod.json`, recorded 2026-11-04) (its instructions are short, about 1.5 K characters, and its 53 K-character guide is fetched on demand with `get_guide`); long runs exceed client tool timeouts; nothing runs in agents without MCP. |
+| Skill only, pointing agents at the hosted MCP server | Every agent's MCP config would hold the bearer key in plain text; the hosted catalogue costs ~444 KB of tool JSON per session (298 tools in `tests/fixtures/tools-list.prod.json`) (its instructions are short, about 1.9 K characters, and its 128 K-character guide is fetched on demand with `get_guide`); long runs exceed client tool timeouts; nothing runs in agents without MCP. |
 | Hosted MCP only, no skill | The tools say what exists, not how to use it safely. Every pitfall in the research (wrong organization, `update_*` losing text, braces breaking agents, double-sent runs) happens with tools alone. The eval baseline arm shows this. |
 | Claude Code plugin with the hosted URL | Claude Code only; same secret and context problems. |
 | **Hybrid: skill + local bridge + installer** | Chosen. The bridge holds the one credential, shapes the tool surface per agent, follows long runs, and turns platform errors into next steps; the skill carries judgement; the installer makes it one command everywhere. |
@@ -33,9 +33,10 @@ agent (Claude Code, Codex, Cursor, …)
   ▼
 junis.mjs mcp [--lazy]          ← same file: CLI · bridge · installer
   ├── kit tools    junis_status · junis_connect · junis_use_organization
-  │                junis_run · junis_run_status · junis_api · junis_lint_instruction
+  │                junis_run · junis_run_status · junis_api · junis_lint_instruction · junis_wiki
   │                junis_find_tools · junis_describe_tool · junis_read_tool · junis_call_tool  (lazy mode)
   ├── platform tools  the hosted catalogue, re-exposed (full mode)
+  ├── server skills   skills/list · skills/get · resources/*, relayed only when the hosted server offers them
   ├── credentials  ~/.junis-kit/credentials.json (0600), env overrides
   └── HTTPS        Bearer → https://mcp.junis.ai/mcp      (platform tools)
                    X-API-Key → https://api.junis.ai/api/external   (runs, sessions, Brain, vault)
@@ -51,11 +52,69 @@ through either the tools or the CLI, so the skill describes both in one table.
 | Mode | Who | Why |
 | --- | --- | --- |
 | Full: every platform tool listed with its schema | Claude Code | It defers MCP tool schemas and loads them on use, so the catalogue costs only names. Graders and hooks can match `mcp__plugin_junis_junis__<tool>`. |
-| Lazy: 11 kit tools; platform tools found with `junis_find_tools`, described with `junis_describe_tool`, read through `junis_read_tool` (read-only, safe to auto-approve) and changed through `junis_call_tool` (a call that `destructive.mjs` flags returns `needs_confirmation` until `confirmed=true`; `junis_api` does the same for `DELETE`/`PUT`/`PATCH`, Knowledge POSTs that replace data and `POST /actions/run`) | Everyone else | These clients load every schema up front. Eleven tools cost ~8 KB against ~185 KB for the 175-tool hosted catalogue (`tests/fixtures/tools-list.prod.json`, recorded 2026-11-04). |
+| Lazy: 12 kit tools; platform tools found with `junis_find_tools`, described with `junis_describe_tool`, read through `junis_read_tool` (read-only, safe to auto-approve) and changed through `junis_call_tool` (a call that `destructive.mjs` flags returns `needs_confirmation` until `confirmed=true`; `junis_api` does the same for `DELETE`/`PUT`/`PATCH`, Knowledge POSTs that replace data and `POST /actions/run`) | Everyone else | These clients load every schema up front. 12 tools cost ~10 KB against ~444 KB for the 298-tool hosted catalogue (`tests/fixtures/tools-list.prod.json`). |
 
 The bridge answers both protocol eras: stateless `2026-07-28` (`server/discover`,
 per-request version in `_meta`, `resultType` on results) and the `initialize`
 handshake of older clients, with `-32022` for an unsupported version.
+
+A client without the kit can connect to the hosted server directly: `/mcp`
+lists the whole catalogue, and `/compact/mcp` (same key, same process, on
+unless the server sets `JUNIS_MAGIC_COMPACT_CATALOG=0`) lists four tools,
+`find_tools`, `describe_tool`, `read_tool` and `call_tool`, the server-side
+counterpart of lazy mode. Either way the key sits in that client's config, and
+there is no kit skill, hook or lint.
+
+### Server skills
+
+The hosted server can serve its guide as nine Agent Skills (SEP-2640,
+`skill://junis-…/SKILL.md`, the same text as `get_guide`) when it is started
+with `JUNIS_MAGIC_SKILLS=1`. That switch is off by default; with it off the
+server lists one resource (`junis://guide`) and no skills extension.
+
+The relay is opt-in for now: with `JUNIS_KIT_SERVER_SKILLS` unset (or `0`)
+the bridge sends no extra request, its handshake waits for nothing and it
+answers exactly as before, because asking a server that ships with skills off
+would cost every client a request and up to three seconds of startup. The
+default is to flip once the hosted server serves skills. With
+`JUNIS_KIT_SERVER_SKILLS=1`, when a client connects (`initialize` or
+`server/discover`, or the first resource request of a client that sends
+neither) the bridge asks the hosted server's `server/discover` once, with a 3-second limit, and keeps the answer
+for the connection. Only when the server declares both `resources` and the
+`io.modelcontextprotocol/skills` extension does the bridge add `resources: {}`
+and that extension to its own capabilities and relay `skills/list`,
+`skills/get`, `resources/list`, `resources/read` and
+`resources/templates/list` (and `resources/directory/read` when the server
+offers `directoryRead`); requests that arrive while the handshake waits are
+answered after it, in the order they would have been. The guide resource alone does not switch it on: it
+would change every client's handshake for text `get_guide` already serves.
+Otherwise, and when the server is slow, unreachable or answers something
+else, the handshake, the tool list, every tool call and the `-32601` answer
+to those methods are byte for byte what they were before the relay existed
+(`tests/server-skills.test.mjs` compares them over every tool in the
+fixture). Capabilities
+the bridge does not relay, such as MCP Tasks, are ignored. Relayed requests
+are sent with the bridge's own protocol version (`skills/*` exist only in
+`2026-07-28`) and the `Mcp-Name` header a read needs; the server's errors
+reach the client with their code, message and data; the server's own
+`serverInfo` is dropped, and a legacy client gets no `resultType`, `ttlMs` or
+`cacheScope`. Resource text over 100,000 characters is cut with a note, like
+a tool result (the largest served skill file was 37,541 bytes on 2026-11-30; a cut file no
+longer matches its manifest digest, so a client that checks it refuses the
+skill).
+
+Which path a client gets:
+
+| Client | Kit folder skill (`skills/junis`) | Server skills through the bridge |
+| --- | --- | --- |
+| Claude Code with the Skills extension (reported for v2.1.331 and later, public beta) | Yes | Yes, once the server switch is on and `JUNIS_KIT_SERVER_SKILLS=1`; the folder skill's rule applies where the two differ |
+| VS Code 1.147+ (`chat.agentHost.mcpSkills.enabled`), MCPJam, mcpc | Where installed (VS Code is planned, not written by the installer) | Yes, on the same two conditions |
+| Codex, Cursor, Gemini CLI, Copilot CLI, OpenCode, the Claude Agent SDK, `claude -p`, cloud sessions | Yes | No skills; a client that reads MCP resources sees the files as ordinary resources |
+
+The folder skill stays the kit's primary guidance: it is written for the kit's
+own tools, it is what every client above can load, and the served skills name
+only the hosted server's tools. The client support in the table comes from
+public reports (2026-11), not from a test against each client.
 
 ### Onboarding without the key entering the chat
 
@@ -217,8 +276,15 @@ and production; refresh the catalogue fixture from the hosted server's
 
 ## Not done, on purpose
 
-- No OAuth: the hosted server does not offer it, so claude.ai web and mobile
-  connectors cannot use the kit.
+- No MCP Tasks relay: the hosted server offers none, so the bridge would have
+  nothing to pass. A server that later declares the Tasks extension changes
+  nothing here (the bridge ignores it and never declares it to the server, so
+  the server must not answer a tool call with a task); long runs keep going
+  through `junis_run`.
+- Prompts are not relayed: the hosted server lists none.
+
+- No OAuth: the hosted server has OAuth support, but it is not switched on in
+  production, so claude.ai web and mobile connectors cannot connect yet.
 - Claude Desktop skills are uploaded by hand; the installer only builds the ZIP.
 - The clipboard path is untested on Windows (PowerShell reader is present).
 - Behaviour evals exist for Claude Code only; parity in the other agents is

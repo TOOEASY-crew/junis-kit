@@ -170,9 +170,10 @@ Junis grows faster than this text, so nothing here is a closed list.
   (`call_another_squad`), and approved actions on the organization's own
   systems (`action_<name>`). See [references/connections.md](references/connections.md)
   and [references/actions.md](references/actions.md).
-- The hosted server also has a built-in guide (`get_guide`) and tool
-  descriptions. Where they disagree with this skill, follow this skill: its
-  rules are checked against the platform's code.
+- The hosted server also has a built-in guide (`get_guide`, also served as
+  `junis-…` skills where the server turns that on) and tool descriptions.
+  Where they disagree with this skill, follow this skill: its rules are
+  checked against the platform's code.
 - The operating rules below apply to anything new: name the organization,
   look before changing, check instructions, verify the result, report what
   the user must do.

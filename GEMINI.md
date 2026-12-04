@@ -7,7 +7,7 @@ tuning agent squads, running them, reading results and improving them.
 The server starts with a few discovery tools (`junis_status`, `junis_connect`,
 `junis_use_organization`, `junis_find_tools`, `junis_describe_tool`,
 `junis_read_tool`, `junis_call_tool`, `junis_run`, `junis_run_status`,
-`junis_api`, `junis_lint_instruction`). Platform tools such as `list_agents` or
+`junis_api`, `junis_lint_instruction`, `junis_wiki`). Platform tools such as `list_agents` or
 `create_agent` are found with `junis_find_tools`. Reads go through
 `junis_read_tool` and changes through `junis_call_tool`. A call that deletes,
 replaces a whole text, credentials or a list, clears fields, overwrites an

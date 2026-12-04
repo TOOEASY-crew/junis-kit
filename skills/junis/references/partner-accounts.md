@@ -120,7 +120,7 @@ the same account).
 | `POST /v1/chat/completions` | The OpenAI chat shape: the answer is `choices[0].message.content`, plus `session_id`. `usage` is a length estimate, not what is billed. |
 | `POST /agents/<agent_id>/completions` | `id`, `agent_id`, `agent_name`, `session_id`, `response` (the answer), `created`, `model`. |
 | Either, when a run fails after about 40 seconds | Still HTTP 200, because the response had already begun (spaces keep the connection open): the `id` starts with `chatcmpl-error-` or `agentcmpl-error-` and the text starts with `Error:`. Treat it as a failure, not as an answer. A failure before that is an ordinary HTTP error (500). |
-| `GET /sessions/<id>/status` | `is_processing`, `started_at`, `current_agent`, `elapsed_seconds`, and `timed_out: true` once the platform stops tracking a run after two hours (it may still finish). |
+| `GET /sessions/<id>/status` | `is_processing`, `started_at`, `current_agent`, `elapsed_seconds`, `last_turn_started_at` (when the session's most recent turn started, UTC with `+00:00`; `null` when there has been none), and `timed_out: true` once the platform stops tracking a run after two hours (it may still finish). |
 | `GET /sessions/<id>/messages` | `messages`, oldest first, each `event_id`, `event_type` (`user_message` or `assistant_message`), `content`, `agent`, `created_at`, `visibility` (`visible`, or `internal` for messages the web app hides; show only `visible`); plus `total`, `page`, `page_size`, `has_next`. There is no `role` field. |
 
 ## Reading and deleting conversations

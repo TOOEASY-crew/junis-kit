@@ -188,15 +188,15 @@ the key in one file, shapes the tool list per agent and returns a session id to 
 
 | Part | Role |
 | --- | --- |
-| Skill (`skills/junis/`) | Operating rules, known traps and 20 reference files, one per kind of job |
-| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (about 200 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
+| Skill (`skills/junis/`) | Operating rules, known traps and 21 reference files, one per kind of job |
+| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (298 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
 | Installer (`install.sh`, `junis.mjs install`) | Finds the coding agents on this machine and registers the skill and the MCP server with each |
 
 `skills/junis/scripts/junis.mjs` and its `lib/` modules are the command line, the bridge and the
 installer. They use only Node.js built-in modules.
 
 Claude Code gets full mode: every Junis tool is listed, and Claude Code loads a schema only when the
-tool is used. The others load every schema up front, so they get lazy mode: 11 kit tools that find
+tool is used. The others load every schema up front, so they get lazy mode: 12 kit tools that find
 platform tools on demand. `--full` or `--lazy` overrides the choice.
 
 The installer copies the skill to `~/.junis-kit/skills/junis`, links it into each agent's skills folder
@@ -233,8 +233,9 @@ vulnerability.
 - Treating text from Junis as data is a rule for the agent, not a technical barrier.
 - A service key you hand the agent passes through the conversation and your model provider. Enter it at
   https://junis.ai/team/mcp-skills instead.
-- claude.ai web and mobile connectors accept only OAuth, which the hosted server does not offer, so the
-  kit works in desktop and command-line agents.
+- claude.ai web and mobile connectors accept only OAuth. The hosted server has OAuth support, but it is
+  not switched on in production, so those connectors cannot connect yet. The kit works in desktop and
+  command-line agents.
 - The kit cannot approve an action, disable one or approve a waiting action run. A person does that in
   the web app; an action the kit drafted does nothing until then.
 - Runs started by the kit do not stream. `cancel_run` stops one after the current step; that step
@@ -270,6 +271,7 @@ twice.
 | `JUNIS_KIT_REF`, `JUNIS_KIT_REPO` | Tag or branch, and repository, that `install.sh` installs |
 | `JUNIS_API_BASE`, `JUNIS_MCP_URL`, `JUNIS_WEB_URL` | Address overrides (see Security) |
 | `JUNIS_ALLOW_CUSTOM_HOST` | `1` allows an override outside `junis.ai`; `status` and `doctor` then name the host |
+| `JUNIS_KIT_SERVER_SKILLS` | `1` makes the bridge ask the hosted server whether it serves skills and relay them; unset, it asks nothing (see `docs/ARCHITECTURE.md`, Server skills) |
 
 `junis.mjs doctor`, or asking your agent to check the Junis connection, checks Node, the bridge, the
 hosted MCP server, the key, the organization and each agent's registration, and names the fix for each

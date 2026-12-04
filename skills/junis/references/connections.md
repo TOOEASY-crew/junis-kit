@@ -187,9 +187,38 @@ lacks permission.
 - A platform that fails to start or answer within its time limit is dropped for
   that session and the agent runs without its tools. The agent's answer then
   usually says the tool is unavailable.
-- MCP tools reach the model as `<platform_id>_<tool>`, so two platforms with
-  the same tool name do not collide. Only the same platform linked twice is
-  deduplicated.
+- MCP tools reach the model under the names their server gives them, with no
+  platform prefix. Two platforms linked to one agent that both have a tool of
+  the same name send two declarations of that name, and the later one runs:
+  choose tools per link (`set_agent_enabled_tools`) so that only one of them
+  is on. Only the same platform linked twice is deduplicated.
+- An agent with very many MCP tools (more than 30, or more than 60,000
+  characters of tool declarations) can be given three tools in their place,
+  `mcp_find_tools`, `mcp_describe_tool` and `mcp_call_tool`, which find,
+  describe and call the others on demand. An owner or admin turns this on for
+  the whole organization with "Find MCP tools on demand" in the team settings
+  of the web app (off by default; the API cannot change it). Tools chosen on
+  a link, tools that need a person's approval first, device tools and tools
+  that are not MCP tools stay declared one by one, and an agent below both
+  limits is built as before.
+- An MCP server can send instructions (how to use its tools) when it
+  connects. They reach the agents that use the platform only after an owner
+  or admin approves that exact text (system admins for a global platform).
+  The platform reads the text only when someone tests the platform or opens
+  its tool list (`GET /management/mcp-platforms/<id>/available-tools`), never
+  during a run. In the web app it is "Server guidance" in the Remote MCP list
+  at `https://junis.ai/team/mcp-skills`; through the API (`mcp:manage`),
+  `GET /management/mcp-platforms/<id>/server-instructions` returns the text,
+  its `status` (`none`, `pending`, `approved`, `changed`) and `can_approve`,
+  `POST …/server-instructions/approve` with `{"sha256": "<observed.sha256>"}`
+  approves it (409 `text_changed`: the server changed it after you read it;
+  read again) and `DELETE …/server-instructions/approval` withdraws it.
+  Approved text is added at the end of each such agent's instructions, marked
+  as coming from that server and cut at 4,096 characters; once the server
+  changes it the status is `changed` and nothing goes until it is approved
+  again. Show the user the text and ask before approving: it becomes part of
+  those agents' instructions. This arrived on 2026-11-30 and is still being
+  revised: when a field differs from this, follow the response.
 - Platforms of another organization cannot be linked. Create the platform again
   in the target organization.
 - Global platforms cannot be edited or deleted from here (404; the
@@ -475,6 +504,15 @@ Without these tools (an older hosted server): `junis_api GET
 /management/skills/<id>/versions`, `GET …/versions/diff?from=<n>`,
 `POST …/versions/restore` with `{"version": <n>}`, and
 `GET /management/skills/deleted`.
+
+To take a skill out of Junis as an Agent Skills folder (to keep it in git or
+load it in another agent), the platform has `GET /management/skills/<id>/export`
+(admin key, `skills:manage`): a ZIP with `<name>/SKILL.md`, the skill's files
+and a `junis-manifest.json` listing each file with its SHA-256, which
+`import_skill_from_upload` turns back into the same skill. `junis_api` and the
+`api` command read every answer as text, so they cannot save the ZIP: the
+user downloads it with their own HTTP client, or you read the skill with
+`get_skill`, which returns its text and every reference file.
 
 `not_restored` in a restore lists very large parts the version did not keep
 in full; they stay as they are now. `status: "disabled"` or 409

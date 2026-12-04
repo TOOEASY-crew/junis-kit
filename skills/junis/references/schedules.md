@@ -85,8 +85,9 @@ the body alongside `name`, `prompt`, `schedule_type`, `schedule_config`.
 To run one agent directly without routing through the orchestrator, name it:
 `"metadata": {"target_agent_id": "<agent uuid>"}`. The prompt then goes to
 that agent, still headed by the run-time line. `"metadata": {"required_tools":
-["<tool name>", …]}` requires a successful call of every listed tool: a run that
-misses one keeps the status `completed`, with `result.outcome =
+["<tool name>", …]}` requires a successful call of every listed tool (a direct
+call, or one made inside an `execute_code` script; a call that returned an
+error does not count): a run that misses one keeps the status `completed`, with `result.outcome =
 "required_tool_missing"` and the missing names in
 `result.completion_check.missing`. `"metadata": {"alert_webhook":
 "{cred:NAME}"}` (or `{cred:private:NAME}`, a registered secret holding a
@@ -107,9 +108,12 @@ A schedule can state what a good run looks like. The platform then checks
 every run and gives the verdict `contract_unmet` when a rule is broken.
 
 - `required_tools` (top level of `metadata`, above): tools each run must call
-  successfully.
-- `contract` in `metadata`: `forbidden_tools` (a call counts even when it
-  failed; up to 20), `min_tool_calls` and `max_tool_calls` (0 to 1000),
+  successfully. A successful call counts wherever it ran: made by the agent
+  itself, inside an `execute_code` script, or inside an agent attached as a
+  tool (`agent_tool:`).
+- `contract` in `metadata`: `forbidden_tools` (a direct call counts even when
+  it failed; inside a script or an agent attached as a tool only successful
+  calls are seen; up to 20), `min_tool_calls` and `max_tool_calls` (0 to 1000),
   `must_include` and `must_not_include` (fixed text looked for in the final
   answer, case and spacing ignored; up to 10 of up to 200 characters each).
   `required_tools` inside `contract`, or a tool both required and forbidden,

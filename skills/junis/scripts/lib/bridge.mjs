@@ -29,6 +29,26 @@ const UNSUPPORTED_PROTOCOL_VERSION = -32022;
 const LIST_TTL_MS = 5 * 60_000;
 const PROGRESS_INTERVAL_MS = 15_000;
 
+// Skills over MCP (SEP-2640). When the hosted server serves skills (junis-magic with JUNIS_MAGIC_SKILLS=1),
+// the bridge offers them to its client and relays these methods; when it does not — the server's default —
+// the bridge's answers are the ones it gave before it could relay anything (tools only, -32601 for these).
+// Only the skills extension switches it on: the server lists one resource (its guide) with skills off as
+// well, and passing that alone would change every client's handshake for text get_guide already serves.
+const SKILLS_EXTENSION = 'io.modelcontextprotocol/skills';
+const RESOURCE_METHODS = new Set(['resources/list', 'resources/read', 'resources/templates/list', 'skills/list', 'skills/get']);
+const DIRECTORY_METHOD = 'resources/directory/read';
+// Opt-in for now (JUNIS_KIT_SERVER_SKILLS=1): the hosted server ships with skills off, so asking it would
+// only cost every client a request and up to PROBE_TIMEOUT_MS of handshake. Unset, the bridge runs the code
+// path it had before the relay: no question, no waiting, -32601 for these methods. The default is to flip
+// once the hosted server serves skills.
+// When on, the server is asked once per connection, when the client connects. A server that does not
+// answer in this time is taken to have no skills, so a client never waits longer than this for its handshake.
+const PROBE_TIMEOUT_MS = 3_000;
+export function serverSkillsRequested(env = process.env) {
+  return /^(1|true|on|yes)$/i.test(String(env.JUNIS_KIT_SERVER_SKILLS || '').trim());
+}
+const RELAY_TIMEOUT_MS = 30_000;
+
 const INSTRUCTIONS = `Junis is a multi-agent platform: organizations hold squads (an orchestrator plus sub-agents) that run on request or on a schedule.
 
 Start with junis_status. If it reports logged_in=false, relay its steps to the user and wait; nothing else works until the key is connected.
@@ -44,7 +64,7 @@ Working rules:
 
 The "junis" skill holds the design method, configuration rules and troubleshooting guide. Load it for anything beyond a single lookup.`;
 
-const KIT_TOOLS = [
+export const KIT_TOOLS = [
   {
     name: 'junis_status',
     description:
@@ -279,23 +299,117 @@ function errorResult(err) {
 
 // Clients cut long tool results at their own limit without saying so; a cut
 // made here at least tells the model that it happened and what to do.
-const MAX_RESULT_CHARS = 100_000;
-function clipResult(result) {
+export const MAX_RESULT_CHARS = 100_000;
+
+// Arguments with which a platform tool returns less, in the order they are
+// named. Only the ones the called tool has in its own input schema are named:
+// "page, page_size" is true of three hosted tools, most lists take limit and
+// offset, and a tool told to page with arguments it lacks is called again in
+// vain.
+const NARROWING_ARGUMENTS = ['section', 'page', 'page_size', 'limit', 'offset', 'cursor', 'after', 'before'];
+
+// What to do about a cut. `tool` is the platform tool that was called and
+// `schema` its input schema when the catalogue is in memory; without either
+// (junis_api, junis_wiki) paging is offered as a possibility, not as a fact.
+function clipAdvice({ tool, schema }) {
+  // The hosted guide read whole is longer than the limit. It has no paging:
+  // it is read by heading, and an unknown heading answers with the headings.
+  if (tool === 'get_guide') {
+    return 'Read the guide one part at a time: call again with section set to a heading; a section that matches nothing returns the list of section titles.';
+  }
+  if (!schema) return 'Ask for less: page and page_size, or limit and offset, if the call takes them, or a narrower query.';
+  const own = Object.keys(schema.properties || {});
+  const narrowing = NARROWING_ARGUMENTS.filter((name) => own.includes(name));
+  if (narrowing.length) return `Ask for less with this tool's own arguments: ${narrowing.join(', ')}.`;
+  return 'This tool has no paging arguments: ask for less with its other arguments, or use a narrower tool.';
+}
+
+// A resource read is cut like a tool result. The files of the server's skills are far below the limit
+// (37,541 bytes was the largest on 2026-11-30); a file cut here would no longer match the digest in its skill's
+// manifest, and a client that checks the digest refuses that skill rather than loading half of it.
+function resourceAdvice(uri) {
+  if (uri === 'junis://guide') return 'This is the platform guide: read it one part at a time with the get_guide tool, section set to a heading.';
+  return 'The bridge passes at most this much of a resource. A skill file cut here no longer matches its manifest digest.';
+}
+
+export function clipResourceContents(result) {
+  const contents = result?.contents;
+  if (!Array.isArray(contents)) return result;
+  let cut = false;
+  const clipped = contents.map((block) => {
+    if (!block || typeof block !== 'object') return block;
+    if (typeof block.text === 'string' && block.text.length > MAX_RESULT_CHARS) {
+      cut = true;
+      return { ...block, text: `${block.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${block.text.length - MAX_RESULT_CHARS} characters. ${resourceAdvice(block.uri)}]` };
+    }
+    if (typeof block.blob === 'string' && block.blob.length > MAX_RESULT_CHARS) {
+      // Half a binary is no use to anyone: say what was left out instead.
+      cut = true;
+      const { blob, ...rest } = block;
+      return { ...rest, mimeType: 'text/plain', text: `[not passed on: ${blob.length} base64 characters of ${block.mimeType || 'binary data'}, over the bridge's limit of ${MAX_RESULT_CHARS}.]` };
+    }
+    return block;
+  });
+  return cut ? { ...result, contents: clipped } : result;
+}
+
+// What the server offers, from its server/discover result: null unless it declares both resources and
+// the skills extension (SEP-2640 requires the two together). Every other capability — tasks, extensions
+// the bridge does not know — is ignored: nothing is advertised that the bridge does not relay.
+export function skillsOffer(discovered) {
+  const caps = discovered?.capabilities;
+  if (!caps || typeof caps !== 'object') return null;
+  const ext = caps.extensions && typeof caps.extensions === 'object' ? caps.extensions[SKILLS_EXTENSION] : undefined;
+  const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(caps.resources) || !isObject(ext)) return null;
+  return { directoryRead: ext.directoryRead === true };
+}
+
+function withSkills(capabilities, offer) {
+  if (!offer) return capabilities;
+  return { ...capabilities, resources: {}, extensions: { [SKILLS_EXTENSION]: offer.directoryRead ? { directoryRead: true } : {} } };
+}
+
+// A relayed result as the client's protocol expects it. The server's own serverInfo is dropped: to the
+// client the server is the bridge. A legacy client gets no 2026-07-28 fields.
+function relayedResult(method, upstream, modern) {
+  let out = upstream && typeof upstream === 'object' && !Array.isArray(upstream) ? { ...upstream } : {};
+  delete out.resultType;
+  if (out._meta && typeof out._meta === 'object') {
+    const { [SERVER_INFO_KEY]: _ignored, ...rest } = out._meta;
+    if (Object.keys(rest).length) out._meta = rest;
+    else delete out._meta;
+  }
+  if (method === 'resources/read') out = clipResourceContents(out);
+  if (!modern) {
+    delete out.ttlMs;
+    delete out.cacheScope;
+    return out;
+  }
+  return {
+    resultType: 'complete',
+    ...out,
+    ttlMs: Number.isInteger(out.ttlMs) && out.ttlMs >= 0 ? out.ttlMs : 0,
+    cacheScope: out.cacheScope === 'public' ? 'public' : 'private',
+  };
+}
+
+export function clipResult(result, context) {
   const content = result?.content;
   if (!Array.isArray(content)) return result;
   let cut = false;
   const clipped = content.map((block) => {
     if (block?.type !== 'text' || typeof block.text !== 'string' || block.text.length <= MAX_RESULT_CHARS) return block;
     cut = true;
-    return { ...block, text: `${block.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${block.text.length - MAX_RESULT_CHARS} characters. Ask for a page (page, page_size) or a narrower query.]` };
+    return { ...block, text: `${block.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${block.text.length - MAX_RESULT_CHARS} characters. ${clipAdvice(context || {})}]` };
   });
   return cut ? { ...result, content: clipped, structuredContent: undefined } : result;
 }
 
 // Platform errors arrive as bare status text. Adding the next action lets the
 // model recover on its own instead of retrying the same call.
-function withHint(result) {
-  if (!result?.isError) return clipResult(result);
+function withHint(result, tool) {
+  if (!result?.isError) return clipResult(result, { tool, schema: kit.cachedToolSchema(tool) });
   const text = (result.content || []).map((block) => block.text || '').join(' ');
   const { hint } = kit.explainError(text);
   if (!hint) return result;
@@ -309,6 +423,11 @@ export class Bridge {
     this.log = log;
     this.inflight = new Map();
     this.legacySession = false;
+    // What the hosted server offers beyond tools (see SKILLS_EXTENSION): a promise, made once.
+    this.offerProbe = null;
+    // Settles once the latest handshake has been answered (see handle). Used only when the relay is on.
+    this.handshakeGate = null;
+    this.relayServerSkills = serverSkillsRequested();
     // Whether the platform catalogue was part of the last list served; when
     // it was not (offline at start) a later success is announced.
     this.catalogueServed = null;
@@ -508,7 +627,7 @@ export class Bridge {
         // A read that exposes stored secrets is asked like a destructive call.
         const readReason = destructiveReason(args.name, args.arguments || {});
         if (readReason) return textResult({ ...needsConfirmation(readReason), next_step: 'Tell the user what will be shown and ask. Only if they agree, call it through junis_call_tool with confirmed=true.' });
-        return withHint(await kit.callRemoteTool(args.name, args.arguments || {}, { signal }));
+        return withHint(await kit.callRemoteTool(args.name, args.arguments || {}, { signal }), args.name);
       }
       case 'junis_call_tool': {
         if (String(args.name || '').startsWith('junis_')) {
@@ -518,7 +637,7 @@ export class Bridge {
         if (emptyField) throw emptyField;
         const reason = destructiveReason(args.name, args.arguments || {});
         if (reason && args.confirmed !== true) return textResult(needsConfirmation(reason));
-        return withHint(await kit.callRemoteTool(args.name, args.arguments || {}, { signal }));
+        return withHint(await kit.callRemoteTool(args.name, args.arguments || {}, { signal }), args.name);
       }
       case 'junis_run':
         return textResult(await startRun({ ...args, wait_seconds: Math.min(seconds(args.wait_seconds, 45), 50), signal }));
@@ -575,9 +694,9 @@ export class Bridge {
           const { confirmed, ...forward } = args;
           const reason = secretReadReason(name, forward);
           if (reason && confirmed !== true) return textResult(needsConfirmation(reason));
-          return withHint(await kit.callRemoteTool(name, forward, { signal }));
+          return withHint(await kit.callRemoteTool(name, forward, { signal }), name);
         }
-        return withHint(await kit.callRemoteTool(name, args, { signal }));
+        return withHint(await kit.callRemoteTool(name, args, { signal }), name);
     }
   }
 
@@ -592,6 +711,46 @@ export class Bridge {
       // fall back to the name
     }
     return READ_PREFIX.test(tool);
+  }
+
+  // Asked once per connection. Any failure — offline, slow, an older server, a refusal — is "no skills".
+  serverOffer() {
+    if (!this.offerProbe) this.offerProbe = this.probeOffer();
+    return this.offerProbe;
+  }
+
+  async probeOffer() {
+    try {
+      const remote = kit.remoteFor(resolveProfile());
+      // Only a 2026-07-28 server declares extensions; one this process speaks the legacy revision to has none.
+      if (remote.protocol !== 'modern') return null;
+      // rpcOnce: the question must not change which revision the tool calls use.
+      const offer = skillsOffer(await remote.rpcOnce('server/discover', {}, { timeoutMs: PROBE_TIMEOUT_MS }));
+      if (offer) this.log('the Junis MCP server serves skills: relaying skills/list, skills/get and resources');
+      return offer;
+    } catch {
+      return null;
+    }
+  }
+
+  // Sends the request to the hosted server and the answer (or its error, as the server gave it) to the client.
+  async relay(id, method, params, modern, signal) {
+    const { _meta, ...forward } = params;
+    let upstream;
+    try {
+      upstream = await kit.remoteFor(resolveProfile()).rpc(method, forward, { timeoutMs: RELAY_TIMEOUT_MS, signal });
+    } catch (err) {
+      if (signal.aborted) return;
+      const rpcError = err?.rpcError;
+      if (rpcError && Number.isInteger(rpcError.code)) {
+        this.fail(id, rpcError.code, String(rpcError.message ?? ''), rpcError.data);
+        return;
+      }
+      this.fail(id, -32603, `Junis MCP server: ${err?.message || 'request failed'}`);
+      return;
+    }
+    if (signal.aborted) return;
+    this.reply(id, relayedResult(method, upstream, modern));
   }
 
   // The catalogue itself is public, but a client that listed tools while the
@@ -621,6 +780,24 @@ export class Bridge {
       return;
     }
 
+    // Relay off (the default): the handler runs at once, exactly as before the relay existed.
+    if (!this.relayServerSkills) return this.handleRequest(id, method, params);
+    // Relay on: a handshake may wait for the hosted server (serverOffer); requests that arrive after it are
+    // answered after it, as they were when the handshake was answered at once (a client that does not wait
+    // for the initialize result, such as `doctor`, reads the answers in the order it sent them).
+    const handshake = method === 'initialize' || method === 'server/discover';
+    const before = this.handshakeGate;
+    let open = null;
+    if (handshake) this.handshakeGate = new Promise((resolve) => { open = resolve; });
+    try {
+      if (before) await before;
+      await this.handleRequest(id, method, params);
+    } finally {
+      open?.();
+    }
+  }
+
+  async handleRequest(id, method, params) {
     const requestedVersion = params._meta?.[VERSION_KEY];
     const modern = requestedVersion !== undefined;
     if (modern && !MODERN_PROTOCOLS.includes(requestedVersion)) {
@@ -641,7 +818,7 @@ export class Bridge {
           this.reply(id, {
             resultType: 'complete',
             supportedVersions: [...MODERN_PROTOCOLS, ...LEGACY_PROTOCOLS],
-            capabilities: { tools: {} },
+            capabilities: this.relayServerSkills ? withSkills({ tools: {} }, await this.serverOffer()) : { tools: {} },
             _meta: { [SERVER_INFO_KEY]: SERVER_INFO },
             instructions: INSTRUCTIONS,
             ttlMs: 60 * 60_000,
@@ -651,9 +828,10 @@ export class Bridge {
         case 'initialize': {
           const requested = params.protocolVersion;
           this.legacySession = true;
+          const offer = this.relayServerSkills ? await this.serverOffer() : null;
           this.reply(id, {
             protocolVersion: LEGACY_PROTOCOLS.includes(requested) ? requested : PROTOCOL_VERSION,
-            capabilities: { tools: { listChanged: true } },
+            capabilities: withSkills({ tools: { listChanged: true } }, offer),
             serverInfo: SERVER_INFO,
             instructions: INSTRUCTIONS,
           });
@@ -700,8 +878,16 @@ export class Bridge {
           }
           return;
         }
-        default:
+        default: {
+          if (this.relayServerSkills && (RESOURCE_METHODS.has(method) || method === DIRECTORY_METHOD)) {
+            const offer = await this.serverOffer();
+            if (offer && (method !== DIRECTORY_METHOD || offer.directoryRead)) {
+              await this.relay(id, method, params, modern, controller.signal);
+              return;
+            }
+          }
           this.fail(id, -32601, `Method not found: ${method}`);
+        }
       }
     } catch (err) {
       this.fail(id, -32603, err.message);
