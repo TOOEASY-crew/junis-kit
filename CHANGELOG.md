@@ -6,6 +6,11 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- The instruction brace check reads `${NAME}` and `\{name}` as literal text, the
+  way the platform runtime has since 2026-12-05: a brace run right after `$`
+  or a backslash is left exactly as written, so shell examples and template
+  syntax in an instruction are no longer reported as unknown state keys.
+
 - Documents for the platform of 2026-12-03: `references/agent-settings.md`
   and `references/squad-design.md` describe `exit_policy` on a parallel agent
   (`"stop_siblings"`: when one direct member calls `exit_loop` the others stop

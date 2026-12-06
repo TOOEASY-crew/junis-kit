@@ -294,4 +294,8 @@ test('the brace check stays fast on long runs of braces and reads them like the 
   const found = (text) => lintInstruction(text, { allowedKeys: [] }).findings.filter((entry) => entry.rule === 'brace-state-key').map((entry) => entry.text);
   assert.deepEqual(found('Hello {{name}} and {a{b} and {c}'), ['{{name}}', '{b}', '{c}']);
   assert.deepEqual(found('{{{x}}}'), ['{{{x}}}']);
+  // A run right after "$" or a backslash is literal text for the runtime (2026-12-05), so it is not reported.
+  assert.deepEqual(found('run `echo ${HOME}` and keep \\{name}, price ${{amount}}'), []);
+  assert.deepEqual(found('use {BASE_URL} and ${BASE_URL}, then ${a}{b} and $ {gap}'), ['{BASE_URL}', '{b}', '{gap}']);
+  assert.deepEqual(lintInstruction('${artifact.report}', { allowedKeys: [] }).findings.filter((entry) => entry.rule === 'brace-artifact'), []);
 });

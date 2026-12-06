@@ -75,12 +75,15 @@ export function lintInstruction(text, { allowedKeys = [] } = {}) {
   const findings = [];
   const lineAt = lineIndex(text);
 
-  // The runtime reads /\{+[^{}]*\}+/. The same matches, found from the
+  // The runtime reads /(?<![$\\])\{+[^{}]*\}+/ (since 2026-12-05: a brace run
+  // right after "$" or a backslash is left exactly as written, so `${HOME}`
+  // and `\{name}` are literal text). The same matches, found from the
   // innermost brace and widened left over the opening run, in linear time
   // (that pattern backtracks quadratically on a long run of "{").
   for (const found of text.matchAll(/\{[^{}]*\}+/g)) {
     let start = found.index;
     while (start > 0 && text[start - 1] === '{') start -= 1;
+    if (start > 0 && (text[start - 1] === '$' || text[start - 1] === '\\')) continue;
     const match = { 0: text.slice(start, found.index) + found[0], index: start };
     const inner = match[0].replace(/^\{+/, '').replace(/\}+$/, '').trim();
     if (inner.replace(/\?$/, '').startsWith('artifact.')) {
