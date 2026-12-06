@@ -6,6 +6,13 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- A Knowledge request that asks for a confirmation is no longer reported as a
+  validation failure. The 422 `ingest_confirm_required` answer (adding or
+  re-reading a source) now carries the code `confirm_cost` and a hint that says
+  what to do: show the estimate to the user and send the same request again
+  with `confirm_cost` true. `confirm_token_required` and `preview_changed`
+  (replacing the whole knowledge map) point at the preview step.
+
 - The instruction brace check reads `${NAME}` and `\{name}` as literal text, the
   way the platform runtime has since 2026-12-05: a brace run right after `$`
   or a backslash is left exactly as written, so shell examples and template

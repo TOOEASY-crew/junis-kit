@@ -520,3 +520,26 @@ describe('a file reference is refused early when it cannot be uploaded anyway', 
     assert.throws(() => expandFileReferences({ files: [{ content: `@base64:${big}` }] }), (err) => err.code === 'file_too_large');
   });
 });
+
+describe('a Knowledge request that asks for a confirmation is not reported as a validation failure', () => {
+  test('the cost estimate answer names the next step', () => {
+    const body = '422 {"detail":{"error":"ingest_confirm_required","estimate":{"known":true,"model_calls":3,"total_usd":0.3225},"message":"Reading this into Knowledge calls a model many times."}}';
+    const { code, hint } = explainError(body);
+    assert.equal(code, 'confirm_cost');
+    assert.match(hint, /confirm_cost true/);
+    assert.match(hint, /Show it to the user/);
+    assert.doesNotMatch(hint, /failed validation/);
+  });
+
+  test('replacing the map without a preview token points at the two steps', () => {
+    for (const error of ['confirm_token_required', 'preview_changed']) {
+      const { code, hint } = explainError(`{"detail":{"error":"${error}"}} 4${error === 'preview_changed' ? '09' : '22'}`);
+      assert.equal(code, 'preview_first');
+      assert.match(hint, /\/brain\/ontology\/preview/);
+    }
+  });
+
+  test('an ordinary 422 keeps the validation hint', () => {
+    assert.equal(explainError('422 {"detail":[{"msg":"field required"}]}').code, 'invalid_request');
+  });
+});

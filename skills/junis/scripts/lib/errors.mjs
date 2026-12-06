@@ -6,6 +6,9 @@ import { loginUrl, resolveProfile } from './config.mjs';
 export function classifyToolError(message) {
   const text = String(message || '');
   if (/insufficient_scopes/i.test(text)) return 'insufficient_scopes';
+  // Knowledge asks before it starts work that is charged per model call: the 422 carries an estimate, it is not a validation failure.
+  if (/ingest_confirm_required/.test(text)) return 'confirm_cost';
+  if (/confirm_token_required|preview_changed/.test(text)) return 'preview_first';
   if (/No organization specified|organization_required/i.test(text)) return 'no_organization';
   if (/subscription_required|no_subscription|invalid_plan|subscription required/i.test(text)) return 'subscription_required';
   if (/insufficient_credits|\b402\b/i.test(text)) return 'payment_required';
@@ -46,6 +49,8 @@ export function explainError(error, profile = resolveProfile()) {
     forbidden: 'Check three things in this order: organization_id is a UUID this key can reach (list_organizations), the account role there is OWNER or ADMIN, and the resource belongs to that organization.',
     not_found: 'Ids belong to one organization. List the resources in the target organization and use the id from that response.',
     conflict: 'The resource already exists, is in use, or the text to replace matched zero or several times. Read the current state, then retry with exact values.',
+    confirm_cost: 'Nothing was started. The answer carries a cost estimate (model calls, token usage, platform fee, total; for a source whose size is not known in advance, the fee per model call). Show it to the user and, only after they agree, send the same request again with confirm_cost true (a body field; a query parameter on retry).',
+    preview_first: 'Replacing the whole knowledge map takes two steps: POST /brain/ontology/preview with the map, show the difference to the user, then PUT /brain/ontology with the same map and the confirm_token the preview returned. If the map changed since the preview, preview again.',
     invalid_request: 'A field failed validation; the message names it. Check the tool schema with describe before retrying.',
     rate_limited: 'Limits: 100 calls a minute per key (2,000 an hour for a personal key, 3,000 for an organization key) and 300 a minute per organization. Wait the Retry-After time; do not retry in a loop.',
   };
