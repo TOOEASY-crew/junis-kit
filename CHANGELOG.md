@@ -6,6 +6,15 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- Hand-over guidance follows the platform change of 2026-12-07: an agent with
+  `include_contents="none"` that is reached through a hand-over now receives
+  the user's message of that turn (before, only the empty hand-over result).
+  It still never sees earlier turns, a later pipeline step still sees only
+  the previous step's answer, and when the routing agent used a tool before
+  handing over, the turn starts at that tool result. `handoff.md`,
+  `squad-design.md` and `docs/METHODOLOGY.md` say so; the advice to use
+  `default` for an agent that must always read the request is unchanged.
+
 - The server-skills relay stays opt-in (`JUNIS_KIT_SERVER_SKILLS=1`). The
   hosted production server has served its nine skills since 2026-12-06, and
   the earlier note said the default would then change; it does not. The served

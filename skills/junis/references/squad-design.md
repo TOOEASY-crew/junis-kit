@@ -375,9 +375,11 @@ Set these explicitly on every agent. Field details are in
 | Agent used as a tool | either | set | by difficulty |
 
 `none` means the agent sees only the current turn, which starts at the last
-message written by the user or by another agent. An agent reached through a
-hand-over therefore does not see the user's original message unless the agent
-handing over repeats it. See [handoff.md](handoff.md).
+message written by the user or by another agent; a hand-over does not count
+as such a message. An agent reached through a hand-over therefore sees the
+user's message of that turn (not earlier turns), unless the agent handing over
+used a tool first. A later step of a pipeline sees only the previous step's
+answer. See [handoff.md](handoff.md).
 
 Set `temperature=1.0` on direct Gemini and RAG agents; leave it at its default
 elsewhere, and `max_output_tokens` at its default.

@@ -53,9 +53,13 @@ final response and contains visible text.
 
 Consequences of `none`:
 
-- Reached through a hand-over, the agent's turn starts at the message of the
-  agent that handed over. It does not see the user's original request unless
-  that agent repeated it.
+- Reached through a hand-over, the agent's turn starts at the user's message
+  of that turn, followed by the hand-over itself. It never sees earlier turns
+  of the conversation. If the agent that handed over used a tool first, the
+  turn starts at that tool result instead and the user's message is not
+  included; use `default` for an agent that must always read the request.
+- As a later step of a pipeline or loop, it starts at the previous step's
+  answer and does not see the user's message.
 - Called directly by the user, it sees the user's message.
 - Its own earlier messages never start a turn, so in a loop it keeps the final
   text of its earlier iterations; their tool calls and results are removed
@@ -74,7 +78,7 @@ Consequences of `none`:
 | Transform step → D | The step's answer, a JSON array | Usually no; use its `output_key` for fixed placement |
 | Loop with one child, iteration N | The hand-over and its own earlier iterations | No |
 | Loop with children A → B, A at iteration N | Only B's previous answer | Yes, A's own key |
-| Hand-over from a routing agent | The routing agent's hand-over text | Usually no |
+| Hand-over from a routing agent | The user's message of that turn, then the routing agent's hand-over text | Usually no |
 | Agent called as a tool | Only the request text it was called with | Yes, for anything else |
 | Any, with `default` | The whole branch history | No |
 

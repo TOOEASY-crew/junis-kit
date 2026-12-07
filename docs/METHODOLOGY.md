@@ -145,7 +145,8 @@ users the most:
 5. `{word}` in an instruction is a state lookup; an unknown key silently
    becomes empty text, which deletes that part or feeds the agent empty input
    (`{artifact.name}` fails the call).
-6. `include_contents="none"` hides the user's message; `output_key` is stored
+6. `include_contents="none"` hides earlier turns, and the user's message too
+   for any step that is not the first one reached by a hand-over; `output_key` is stored
    only from a final text response; `{key?}` for optional input.
 7. Parallel `aggregation_instruction`, sub-agent `max_llm_calls`,
    `tool_prefix` have no effect.
