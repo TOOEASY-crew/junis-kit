@@ -76,7 +76,7 @@ result is:
 | `completed` | The answer is in `response`. |
 | `finished_without_text` | The run ended and the last agent wrote nothing. Read the session messages; usually an agent ended on a tool call or handed over with empty text. |
 | `running` | Still working. |
-| `failed` | The run raised an error; `error` has the text. |
+| `failed` | The run ended with an error; `error` has the text and, when the platform named it, `error_code` has the code (for example `LLM_CALLS_LIMIT_EXCEEDED` when the run reached its model-call limit). Work done before the error may be in the session: read the messages before deciding to run again. The reason comes with the reply itself: a run read back from the session (after a lost connection, or with `junis_run_status`) that ended this way still shows as `finished_without_text`. |
 | `timed_out` | The run has been in progress for over two hours. The platform stops reporting it as running but does not stop it. Read the session messages later; never send it again. |
 | `not_started` | The request never reached the platform. Only in this case, send it again. |
 | `unknown` | The run could not be followed: the status check kept failing, the connection was lost past the two-hour limit, or a `session_id` you passed never appeared (it may belong to another user, so the run went to a new session). Check `list_sessions`, then `junis_run_status`; never send it again. |

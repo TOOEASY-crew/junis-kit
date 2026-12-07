@@ -132,6 +132,8 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     dropAfterMs,
     // A turn that ends without writing an answer (a failure after the user message).
     silentAnswer,
+    // Set to {code, message}: the turn ended with an error the platform handled; the reply carries it as `junis_error`.
+    runError: null,
   };
 
   function authenticate(request) {
@@ -312,9 +314,10 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
           session_id: sessionId,
           choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          ...(state.runError ? { junis_error: state.runError } : {}),
         });
       }
-      return send(response, 200, { id: 'agentcmpl-test', agent_id: agent.agent_id, agent_name: agent.name, session_id: sessionId, response: answer, created: 0, model: 'test/model' });
+      return send(response, 200, { id: 'agentcmpl-test', agent_id: agent.agent_id, agent_name: agent.name, session_id: sessionId, response: answer, created: 0, model: 'test/model', ...(state.runError ? { junis_error: state.runError } : {}) });
     }
 
     if ((match = /^GET \/sessions\/([^/]+)\/status$/.exec(route))) {

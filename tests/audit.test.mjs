@@ -52,6 +52,31 @@ describe('following runs', () => {
     assert.doesNotMatch(second.stdout, /first question/);
   });
 
+  test('a turn the platform ended with an error is reported as failed with its reason', async () => {
+    // Before: the platform answered HTTP 200 with an empty text and the kit said `finished_without_text`,
+    // the same as a turn whose last agent simply wrote nothing. `junis_error` (2026-12-08) says why it ended.
+    const { mock, kitHome, env } = await loggedIn();
+    const reason = { code: 'LLM_CALLS_LIMIT_EXCEEDED', message: 'The agent workflow was stopped after reaching the LLM call limit (3 calls).' };
+    Object.assign(mock.state, { silentAnswer: true, runError: reason });
+    for (const target of ['orchestrator', 'DigestWriter']) {
+      const run = await runCli(['run', target, 'a question'], { env, kitHome });
+      assert.equal(run.json.status, 'failed', run.stdout);
+      assert.equal(run.json.error, reason.message);
+      assert.equal(run.json.error_code, reason.code);
+      assert.ok(run.json.session_id, run.stdout);
+    }
+  });
+
+  test('an empty answer from a platform that sends no reason reads as before', async () => {
+    const { mock, kitHome, env } = await loggedIn();
+    for (const runError of [null, {}, { code: 'X' }, { message: '   ' }, 'boom']) {
+      Object.assign(mock.state, { silentAnswer: true, runError });
+      const run = await runCli(['run', 'orchestrator', 'a question'], { env, kitHome });
+      assert.equal(run.json.status, 'finished_without_text', run.stdout);
+      assert.equal(run.json.error, undefined);
+    }
+  });
+
   test('reading a session from a new process stops at this turn\'s question', async () => {
     // Before: `session wait` in another process walked back past the new user
     // message and reported the previous answer as this turn's.

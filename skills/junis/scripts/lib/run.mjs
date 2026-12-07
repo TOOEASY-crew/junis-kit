@@ -119,6 +119,20 @@ function shapeResponse(agent, data, sessionId, started) {
   if (/^(agentcmpl|chatcmpl)-error-/.test(String(data?.id || ''))) {
     return { status: 'failed', ...base, error: String(text).replace(/^Error:\s*/, '') };
   }
+  // A turn the platform ended with an error it handled itself (the model-call
+  // limit, a model error, a usage cap) still answers HTTP 200 with an empty
+  // text. `junis_error` is there only on such a turn and says why; platforms
+  // before 2026-12-08 do not send it, and the run then reads as before.
+  const runError = data?.junis_error;
+  if (runError && typeof runError.message === 'string' && runError.message.trim()) {
+    return {
+      status: 'failed',
+      ...base,
+      error: runError.message.trim(),
+      ...(typeof runError.code === 'string' && runError.code ? { error_code: runError.code } : {}),
+      ...(text ? clip(text) : {}),
+    };
+  }
   // `model` only echoes the request and `usage` is a length estimate, not the
   // billed tokens, so neither is reported.
   return {

@@ -6,6 +6,18 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- `junis_run` reports a turn the platform ended with an error as `failed`,
+  with the reason in `error` and the platform's code in `error_code` (for
+  example `LLM_CALLS_LIMIT_EXCEEDED`). The platform has sent `junis_error` in
+  the reply of such a turn since 2026-12-08; before, the reply was an empty
+  answer and the kit said `finished_without_text`, the same as a turn whose
+  last agent wrote nothing. An empty answer without `junis_error` still reads
+  as `finished_without_text`, and so does a run that is read back from the
+  session (`junis_run_status`, or `junis_run` after a lost connection): the
+  reason travels in the reply, not in the session. `running.md` and
+  `partner-accounts.md` describe the key and the matching `run_error` line in
+  streams.
+
 - Hand-over guidance follows the platform change of 2026-12-07: an agent with
   `include_contents="none"` that is reached through a hand-over now receives
   the user's message of that turn (before, only the empty hand-over result).
