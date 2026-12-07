@@ -6,6 +6,17 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- The server-skills relay stays opt-in (`JUNIS_KIT_SERVER_SKILLS=1`). The
+  hosted production server has served its nine skills since 2026-12-06, and
+  the earlier note said the default would then change; it does not. The served
+  skills describe a direct connection to the hosted server, and the kit's
+  folder skill already covers the same ground for the kit's own tools and
+  login, so relaying by default would add nine more skills to every session's
+  list (2,747 characters of names and descriptions) beside it. Measured
+  against production: the relay itself works (handshake about 0.1 s longer,
+  nine skills and nineteen resources relayed). No code path changes;
+  `docs/ARCHITECTURE.md` and the comment in `bridge.mjs` say why.
+
 - A Knowledge request that asks for a confirmation is no longer reported as a
   validation failure. The 422 `ingest_confirm_required` answer (adding or
   re-reading a source) now carries the code `confirm_cost` and a hint that says
@@ -31,8 +42,7 @@ release tags users pin with `JUNIS_KIT_REF`.
   `resources/templates/list`, and `resources/directory/read` when offered) to
   clients that read them, such as Claude Code with the Skills extension. It is
   opt-in: with `JUNIS_KIT_SERVER_SKILLS` unset the bridge sends no extra
-  request and its handshake waits for nothing (the default is to flip once the
-  hosted server serves skills). With `JUNIS_KIT_SERVER_SKILLS=1` it
+  request and its handshake waits for nothing. With `JUNIS_KIT_SERVER_SKILLS=1` it
   asks the server's `server/discover` once per connection (3-second limit)
   and offers `resources` and the skills extension only when the server
   declares both. The server's switch (`JUNIS_MAGIC_SKILLS`) is off by

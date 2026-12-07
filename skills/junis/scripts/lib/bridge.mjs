@@ -37,10 +37,11 @@ const PROGRESS_INTERVAL_MS = 15_000;
 const SKILLS_EXTENSION = 'io.modelcontextprotocol/skills';
 const RESOURCE_METHODS = new Set(['resources/list', 'resources/read', 'resources/templates/list', 'skills/list', 'skills/get']);
 const DIRECTORY_METHOD = 'resources/directory/read';
-// Opt-in for now (JUNIS_KIT_SERVER_SKILLS=1): the hosted server ships with skills off, so asking it would
-// only cost every client a request and up to PROBE_TIMEOUT_MS of handshake. Unset, the bridge runs the code
-// path it had before the relay: no question, no waiting, -32601 for these methods. The default is to flip
-// once the hosted server serves skills.
+// Opt-in (JUNIS_KIT_SERVER_SKILLS=1), kept so on 2026-12-07 after the hosted server turned skills on: the served
+// skills are the guide for a client connected to the server directly (its tool names, its Bearer-token setup), and
+// a kit installation already has the folder skill written for the kit's tools and login. Relaying by default would
+// add nine skills to every session's list next to it. Unset, the bridge runs the code path it had before the
+// relay: no question, no waiting, -32601 for these methods.
 // When on, the server is asked once per connection, when the client connects. A server that does not
 // answer in this time is taken to have no skills, so a client never waits longer than this for its handshake.
 const PROBE_TIMEOUT_MS = 3_000;

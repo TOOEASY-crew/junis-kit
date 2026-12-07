@@ -69,14 +69,23 @@ there is no kit skill, hook or lint.
 
 The hosted server can serve its guide as nine Agent Skills (SEP-2640,
 `skill://junis-…/SKILL.md`, the same text as `get_guide`) when it is started
-with `JUNIS_MAGIC_SKILLS=1`. That switch is off by default; with it off the
-server lists one resource (`junis://guide`) and no skills extension.
+with `JUNIS_MAGIC_SKILLS=1`. The switch is off in the server's code; the hosted
+production server (`mcp.junis.ai`) has had it on since 2026-12-06. With it off
+a server lists one resource (`junis://guide`) and no skills extension.
 
-The relay is opt-in for now: with `JUNIS_KIT_SERVER_SKILLS` unset (or `0`)
-the bridge sends no extra request, its handshake waits for nothing and it
-answers exactly as before, because asking a server that ships with skills off
-would cost every client a request and up to three seconds of startup. The
-default is to flip once the hosted server serves skills. With
+The relay stays opt-in (decided 2026-12-07, measured against the production
+server): with `JUNIS_KIT_SERVER_SKILLS` unset (or `0`) the bridge sends no
+extra request, its handshake waits for nothing and it answers exactly as
+before. The served skills are the guide for a client connected to the hosted
+server directly: they name that server's tools and its Bearer-token setup. A
+kit installation already has the folder skill, written for the kit's own
+tools and its login, so relaying by default would put nine more skills
+(2,747 characters of names and descriptions in every session's skill list,
+5 to 37 KB each when loaded) next to it, with a second description of
+getting started, and in lazy mode with tool names the client cannot call
+directly. The handshake cost was small (about 0.1 s more in three runs); the
+reason is the duplicate guidance, not speed. Turn it on where the folder
+skill is not installed. With
 `JUNIS_KIT_SERVER_SKILLS=1`, when a client connects (`initialize` or
 `server/discover`, or the first resource request of a client that sends
 neither) the bridge asks the hosted server's `server/discover` once, with a 3-second limit, and keeps the answer
