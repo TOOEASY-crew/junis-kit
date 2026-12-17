@@ -1,0 +1,5 @@
+{
+  "board": "helpdesk",
+  "goal": "Questions from teammates that the help documents could not answer. A teammate answers the asker and closes the task.",
+  "require_review": false
+}

@@ -4,7 +4,7 @@
 // with a file that was never written.
 import { KitError } from './http.mjs';
 
-const ERASING_FIELDS = [
+export const ERASING_FIELDS = [
   ['instruction', "the agent's instruction"],
   ['content', 'the page content'],
 ];

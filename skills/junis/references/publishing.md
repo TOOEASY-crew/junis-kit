@@ -155,9 +155,24 @@ enforces them:
   or Team settings), because those calls are billed to the owner; the chat preview
   works either way.
   Never put an API key in a page.
+- Outside live connections (organizations that block them only): with
+  `{"external_realtime": "block"}` on `/management/app-guide` (`set_app_guide`)
+  the organization's published pages, its chat previews and previews of its
+  shared conversations cannot open WebSockets to other services. Chromium
+  reports an `error` and `close` on the socket; Safari throws `SecurityError`
+  from `new WebSocket()`. `fetch`, `window.junis` storage, leaderboards and the
+  game kit keep working; WebRTC is not blocked. Pages that depend on a
+  multiplayer server or a realtime database stop updating there — build shared
+  state on `window.junis.storage` with `{scope:'shared'}` and wrap
+  `new WebSocket` in try/catch. `get_app_guide` reads the setting
+  (`external_realtime`, and `external_realtime_available: false` when the
+  platform switched blocking off).
 - Scripts load only from `cdn.jsdelivr.net`, `cdnjs.cloudflare.com`,
-  `unpkg.com`, `cdn.tailwindcss.com` and `esm.sh`; on the published page any
-  other host is blocked without a visible error. Styles and fonts: the first three and Google Fonts.
+  `unpkg.com`, `cdn.tailwindcss.com` and `esm.sh` (and, on a server with the
+  game kit, `https://junisstzjoxj8.blob.core.windows.net/space-kit/` — that path
+  only); on the published page any other host is blocked without a visible
+  error. Styles and fonts: the first three and Google Fonts. `fetch` may also
+  read a `blob:` address the page made itself (2026-12-13).
 - `fetch` works to any HTTPS server that answers with
   `Access-Control-Allow-Origin: *`. The page cannot call the Junis API or read
   the signed-in user; the agent puts the data it needs into the HTML.
@@ -174,6 +189,30 @@ enforces them:
   `three/addons/` → `.../three@0.187.0/examples/jsm/`). `three.min.js`,
   `examples/js/`, `*BufferGeometry` and `.getInverse()` do not exist in that
   version; `outputEncoding` and `texture.encoding` are ignored without an error.
+- 3D models (2026-12-10): load a `.glb` only when its address is in the
+  conversation, with three 0.187.0 `GLTFLoader` plus Draco, KTX2 and Meshopt
+  (decoders from the same version's `examples/jsm/libs/` on jsDelivr). Build
+  with boxes first and swap the model in when it arrives; keep it under 15 MB
+  and 300,000 triangles for phones. Keep the `loader.register` line that
+  loads textures with `TextureLoader`: it is not required any more (the page
+  may read its own `blob:` addresses since 2026-12-13), but keep it — it still
+  works in a tab opened before that change. The guide part
+  `references/3d-assets.md` has the code.
+- Game kit (servers with it on — `space_app_guide` lists
+  `skeletons/three-kit-2.txt`, older servers `three-kit-1.txt`): read
+  `space_app_guide("references/3d-games.md")`,
+  start from the closest `templates/<name>.txt` (third-person-collect,
+  top-down-shooter, racing, platformer, room-escape, showroom-tour, party-quiz)
+  and write only inside its regions, with one to three `<!-- done-when: … -->`
+  lines in the first. Never type the kit address by hand (the version path
+  changes), and copy the import map's `integrity` hashes unchanged (one wrong
+  character stops the game from loading). Without a test plan the browser check drives the kit's controls,
+  and warns `over-budget` (kit pages only) above 150 draw calls or 300,000
+  triangles. The browser checks have 28 rules.
+- SQL inside the page (2026-12-10): DuckDB-Wasm `@1.29.0`, started from a
+  `blob:` Worker, in-memory databases only, 4 to 6 seconds for the first
+  start. The browser checks (`space_check`, "Run checks") refuse a page that
+  loads it; test it in the chat preview. Details: `references/in-browser-sql.md`.
 - Publishing an edited result: when the conversation already has a link, the
   publish dialog offers "Update link" first. It keeps the same address, saves,
   leaderboard and view count, and keeps the earlier version (restorable from
@@ -296,7 +335,9 @@ scripts or styles from anywhere except three.js 0.187.0 on jsDelivr
 `assets/space-builder/` in this skill holds a Junis skill: `SKILL.md`, the
 `window.junis` text above as `references/window-junis.md`,
 `references/data-and-devices.md` (attached files, camera, microphone, photo
-picking, saving a file, tilt, and data for apps people keep using), and two tested
+picking, saving a file, tilt, and data for apps people keep using),
+`references/3d-assets.md` (loading a `.glb`), `references/in-browser-sql.md`
+(DuckDB-Wasm), and two tested
 skeletons (`skeletons/canvas2d-2.txt` for 2D canvas, `skeletons/three-2.txt`
 for three.js 0.187.0). An agent that has it copies a skeleton and writes only
 inside its marked regions; input, a fixed time step, pause, the start and end
@@ -335,3 +376,15 @@ read only when the agent opens them. Other agents are unchanged.
 
 The user's steps for each surface, with their links, are in
 [user-steps.md](user-steps.md) ("Putting a squad in front of people").
+
+
+## Files, links outside the organization, rooms, checks and charts (2026-12-14)
+
+- **Files in organizations with private storage**: files a squad makes come back as `/f/{id}/{name}` links that open only for signed-in people allowed to see them. Before putting such a file in a published page or sending it to another website, make it public (`PATCH /files/<id> {visibility: "public"}` — anyone with the link opens it; only the owner can widen) and use its `public_link` (`/f/p/{token}`); to embed a video or picture elsewhere turn on embedding and use `/embed/f/{token}`. A receiving system turns a `/f/{id}` link into bytes with `GET /files/<id>/url?purpose=external` (a short-lived link — never store it). People manage their files at `/team/files`. Media links from hosts the organization listed in `vendor_copy_hosts` are copied into its storage and the link replaced.
+- **Old public addresses**: when an admin moves old public files to team-only, their old addresses answer 404 outside the team — replace addresses in published pages first (`GET /files/by-legacy-url?u=…` finds the file).
+- **Apps**: an admin can list a published link in Apps (`PUT /spaces/links/<slug>/app {listed: true}`); members and the organization's app users open it from `/apps` and the chat (a click on that link opens the side panel). Turning sharing off or a takedown removes it by itself.
+- **Outside the organization**: with the organization switches on (`PUT /management/app-guide {embed, indexing, posters}`), a link can be embedded on listed sites (`/publish/<slug>/embed` — viewers there are always guests), its author can allow search indexing, and it can have a preview picture.
+- **Multiplayer rooms**: only published pages (in organizations with rooms on) get `window.junis.rooms` — the page must contain that text; previews and downloaded files see `undefined`, so keep a single-player path. Limits: 16 KB a message, 30 a second, 2-16 players. Room use: `GET /spaces/rooms/usage`; close a link's rooms with `DELETE /spaces/links/<slug>/rooms`.
+- **Browser checks with a look**: `vision_checks: true` (app-guide setting, off by default) lets a model look at up to 3 screenshots of a browser check once and add `vision-problem` warnings — one billed model call per check, screenshots not kept. A page comment `<!-- done-when: … -->` (≤3 lines) gives it the goal too.
+- **Charts in answers**: tell the agent in its instruction to put comparisons and trends in a fenced `chart` block with one JSON object — `{type: bar|line|area|pie|scatter|table|metric, title?, x: {key, label?}, series: [{key, label?, unit?}], data: [...]}` (no other keys, ≤500 rows, ≤8 series, text ≤200 characters). A block that fails the check is shown as code; API answers carry the text as written. Big data: write `name.chart.json` (≤256 KB) from code execution. Nothing is added to prompts automatically.
+- **Widget daily cap**: organization setting `widget_daily_usd_cap` (USD) stops anonymous widget conversations for the rest of the UTC day once their billed amount reaches it (visitors see no amount; up to a minute late, so it can go slightly over). Web: Team settings › Publish › Daily spend cap.

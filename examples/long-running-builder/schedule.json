@@ -1,0 +1,36 @@
+[
+  {
+    "name": "build-worker",
+    "prompt": "Work on the build.",
+    "schedule_type": "every_hours",
+    "schedule_config": {
+      "interval": 2
+    },
+    "enabled": false,
+    "metadata": {
+      "target_agent_id": "<YOUR_BUILDERWORKER_AGENT_ID>",
+      "precondition": {
+        "type": "board_has_work",
+        "board": "build",
+        "work": "claimable"
+      }
+    }
+  },
+  {
+    "name": "build-reviewer",
+    "prompt": "Review the build.",
+    "schedule_type": "every_hours",
+    "schedule_config": {
+      "interval": 2
+    },
+    "enabled": false,
+    "metadata": {
+      "target_agent_id": "<YOUR_BUILDERREVIEWER_AGENT_ID>",
+      "precondition": {
+        "type": "board_has_work",
+        "board": "build",
+        "work": "active"
+      }
+    }
+  }
+]

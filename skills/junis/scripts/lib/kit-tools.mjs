@@ -19,6 +19,7 @@ import {
   saveProfile,
 } from './config.mjs';
 import { ExternalApi } from './api.mjs';
+import { kitBuild } from './build-id.mjs';
 import { classifyToolError, explainError } from './errors.mjs';
 import { KitError, httpRequest, parseJsonSafe } from './http.mjs';
 import { lintInstruction } from './lint.mjs';
@@ -31,11 +32,11 @@ const TOOL_CACHE_MS = 5 * 60_000;
 let toolCache = { url: '', at: 0, tools: [] };
 
 export function remoteFor(profile) {
-  return new RemoteMcp({ url: profile.mcp_url, apiKey: profile.api_key, organizationId: profile.organization_id });
+  return new RemoteMcp({ url: profile.mcp_url, apiKey: profile.api_key, organizationId: profile.organization_id, profile });
 }
 
 export function apiFor(profile) {
-  return new ExternalApi({ apiBase: profile.api_base, apiKey: profile.api_key, organizationId: profile.organization_id });
+  return new ExternalApi({ apiBase: profile.api_base, apiKey: profile.api_key, organizationId: profile.organization_id, profile });
 }
 
 // The stored profile, acting in a named organization (a UUID) for this call
@@ -94,7 +95,7 @@ export function setupSteps(profile) {
 export async function fetchOrganizations(profile, { signal } = {}) {
   // Discovery must not carry an organization header: an id the key cannot
   // access would turn the discovery call itself into a 403.
-  const remote = new RemoteMcp({ url: profile.mcp_url, apiKey: profile.api_key });
+  const remote = new RemoteMcp({ url: profile.mcp_url, apiKey: profile.api_key, profile });
   const result = unwrapToolResult(await remote.callTool('list_organizations', {}, { signal }));
   if (!result.ok) {
     throw new KitError(result.error, { code: classifyToolError(result.error), hint: explainError(result.error).hint || undefined });
@@ -116,6 +117,7 @@ export async function status({ check = true, signal } = {}) {
   const hostWarning = customHostWarning(profile);
   const base = {
     kit_version: KIT_VERSION,
+    build: kitBuild(),
     environment: profile.env,
     api_base: profile.api_base,
     mcp_url: profile.mcp_url,
@@ -221,7 +223,9 @@ export function extractKey(text) {
 }
 
 // Verify first, store second: a rejected key must never replace a working one.
-export async function connect({ key, profileName, keepClipboard = false, fromClipboard = false, signal } = {}) {
+// refresh (browser login of a short-lived key only): { refresh_token, key_expires_at, refresh_expires_at } stored
+// next to the key so it renews itself (config.freshKeyFor). Any other login clears what an earlier one stored.
+export async function connect({ key, profileName, keepClipboard = false, fromClipboard = false, signal, refresh = null } = {}) {
   let apiKey = key ? extractKey(key) : '';
   if (fromClipboard) {
     apiKey = extractKey(readClipboard());
@@ -240,7 +244,8 @@ export async function connect({ key, profileName, keepClipboard = false, fromCli
   // plain login (before: the plain login saved into whichever profile was current).
   const explicitProfile = profileName || process.env.JUNIS_PROFILE || '';
   const current = resolveProfile({ profile: explicitProfile || 'default', storedUrls: false });
-  const candidate = { ...current, api_key: apiKey, organization_id: '' };
+  // key_source 'flag': a key being checked is not the stored one, so a refusal must never fall back to the stored key.
+  const candidate = { ...current, api_key: apiKey, key_source: 'flag', organization_id: '' };
   const userLevel = isUserLevelKey(apiKey);
 
   // Once the key has been read from the clipboard it is cleared whatever
@@ -274,6 +279,9 @@ export async function connect({ key, profileName, keepClipboard = false, fromCli
     organization_id: chosen?.id || '',
     organization_name: chosen?.name || '',
     organization_slug: chosen?.slug || '',
+    refresh_token: refresh?.refresh_token || undefined,
+    key_expires_at: refresh?.refresh_token ? refresh.key_expires_at || undefined : undefined,
+    refresh_expires_at: refresh?.refresh_token ? refresh.refresh_expires_at || undefined : undefined,
   }, { makeCurrent: !explicitProfile || explicitProfile === 'default' });
   clearIfRead();
   const inUse = loadStore().current === current.name;
@@ -288,6 +296,7 @@ export async function connect({ key, profileName, keepClipboard = false, fromCli
     organizations,
     default_organization: chosen,
     clipboard_cleared: cleared === true,
+    ...(refresh?.refresh_token ? { short_lived: true, key_expires_at: refresh.key_expires_at || null } : {}),
     ...(fromClipboard && !keepClipboard && cleared !== true
       ? { warning: 'The clipboard could not be cleared, so the key is still in it. Ask the user to copy something else.' }
       : {}),
@@ -512,7 +521,9 @@ function sleepFor(ms, signal) {
 
 // Starts a request, or returns the one still waiting for approval when it was
 // made for the same profile and server.
-export async function startBrowserLogin({ profileName, restart = false, scopes = null, signal } = {}) {
+// shortLived: ask for a 24-hour key that renews itself (login --browser --short-lived). A platform that does not
+// offer it issues the usual key; the result then says so.
+export async function startBrowserLogin({ profileName, restart = false, scopes = null, shortLived = false, signal } = {}) {
   const wanted = profileName || process.env.JUNIS_PROFILE || '';
   const profile = resolveProfile({ profile: profileKey(wanted), storedUrls: false });
   const base = keyRequestBase(profile);
@@ -527,12 +538,12 @@ export async function startBrowserLogin({ profileName, restart = false, scopes =
   }
   const pending = restart ? null : readPendingLogin(wanted);
   if (pending?.api_key) return { ...pending, reused: true };
-  if (pending && pending.base === base && sameScopes(pending.scopes, requested)) {
+  if (pending && pending.base === base && sameScopes(pending.scopes, requested) && Boolean(pending.short_lived) === Boolean(shortLived)) {
     if (Date.now() < pending.expires_at) return { ...pending, reused: true };
     // The approval window is over; a key approved in time may still wait to be collected.
     const polled = await pollOnce(pending, signal);
     if (polled.status === 200 && polled.data?.api_key) {
-      const received = { ...pending, api_key: polled.data.api_key };
+      const received = { ...pending, ...receivedFields(polled.data) };
       writePendingLogin(received);
       return { ...received, reused: true };
     }
@@ -540,7 +551,10 @@ export async function startBrowserLogin({ profileName, restart = false, scopes =
   }
   const verifier = crypto.randomBytes(48).toString('base64url');
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-  const ask = (list) => requestJson('POST', `${base}/start`, { body: { client_name: 'Junis kit', ...(list ? { scopes: list } : {}), poll_challenge: challenge }, signal });
+  const ask = (list) => requestJson('POST', `${base}/start`, {
+    body: { client_name: 'Junis kit', ...(list ? { scopes: list } : {}), poll_challenge: challenge, ...(shortLived ? { short_lived: true } : {}) },
+    signal,
+  });
   let started = await ask(requested || KEY_REQUEST_SCOPES);
   if (started.status === 400 && requested) {
     // The user asked for these permissions by name: a wider key is never requested in their place.
@@ -563,7 +577,9 @@ export async function startBrowserLogin({ profileName, restart = false, scopes =
   }
   // Another session may have started a request for this profile meanwhile: show that one (ours just expires).
   const raced = readPendingLogin(wanted);
-  if (raced && !raced.api_key && raced.base === base && sameScopes(raced.scopes, requested)) return { ...raced, reused: true };
+  if (raced && !raced.api_key && raced.base === base && sameScopes(raced.scopes, requested) && Boolean(raced.short_lived) === Boolean(shortLived)) {
+    return { ...raced, reused: true };
+  }
   const pendingLogin = {
     device_code: started.data.device_code,
     verifier,
@@ -573,6 +589,7 @@ export async function startBrowserLogin({ profileName, restart = false, scopes =
     profile: wanted,
     base,
     ...(requested ? { scopes: requested } : {}),
+    ...(shortLived ? { short_lived: true } : {}),
   };
   writePendingLogin(pendingLogin);
   return { ...pendingLogin, reused: false };
@@ -596,9 +613,18 @@ function browserSteps(pending) {
 async function storeReceivedKey(pending) {
   try {
     // The profile the request was made for, whatever JUNIS_PROFILE this run has.
-    const out = await connect({ key: pending.api_key, profileName: pending.profile || 'default' });
+    const refresh = pending.refresh_token
+      ? { refresh_token: pending.refresh_token, key_expires_at: pending.key_expires_at, refresh_expires_at: pending.refresh_expires_at }
+      : null;
+    const out = await connect({ key: pending.api_key, profileName: pending.profile || 'default', refresh });
     markStored(pending);
-    return { ...out, method: 'browser' };
+    return {
+      ...out,
+      method: 'browser',
+      ...(pending.short_lived && !refresh
+        ? { note: 'This platform does not offer short-lived keys, so it issued the usual key (valid for up to a year).' }
+        : {}),
+    };
   } catch (err) {
     // Another session may have stored the same key meanwhile.
     const current = readPendingFile(pending.profile);
@@ -611,6 +637,16 @@ async function storeReceivedKey(pending) {
       hint: 'The key is kept on this machine (owner-only). Run login --browser again (tool: junis_connect with method "browser") to store it. If it keeps failing, start over with login --browser --restart and revoke the unused "Junis kit-…" key on the API keys page.',
     });
   }
+}
+
+// What the platform handed over: the key, and for a short-lived key its refresh token and lifetimes.
+function receivedFields(data) {
+  return {
+    api_key: data.api_key,
+    ...(typeof data.refresh_token === 'string' && data.refresh_token
+      ? { refresh_token: data.refresh_token, key_expires_at: data.expires_at || '', refresh_expires_at: data.refresh_expires_at || '' }
+      : {}),
+  };
 }
 
 // Still waiting (202), or a busy or restarting server (429, 5xx, no answer): poll again.
@@ -670,7 +706,7 @@ export async function finishBrowserLogin({ waitSeconds = 60, signal, profileName
     const polled = await pollOnce(pending, signal);
     if (polled.status === 200 && polled.data?.api_key) {
       // Kept on disk before anything else can fail: the platform hands it over once.
-      const received = { ...pending, api_key: polled.data.api_key };
+      const received = { ...pending, ...receivedFields(polled.data) };
       writePendingLogin(received);
       return storeReceivedKey(received);
     }
@@ -787,6 +823,18 @@ export async function callApi({ method = 'GET', path, query = {}, body, organiza
   const profile = profileForOrganization(organizationId, { profile: profileName });
   if (!path) throw new KitError('path is required, for example /brain/sources', { code: 'bad_path' });
   return apiFor(profile).request(method, path, { query, body, signal, timeoutMs });
+}
+
+// The platform's own instruction check (2026-12-14) — the reference when the two differ. No model call, no charge, nothing saved.
+// A platform without the route (404) or a connection problem returns { unavailable } instead of failing the local check.
+export async function lintOnServer(text, { allowedKeys, signal } = {}) {
+  const body = { instruction: String(text ?? '') };
+  if (Array.isArray(allowedKeys) && allowedKeys.length) body.allowed_keys = allowedKeys;
+  try {
+    return await callApi({ method: 'POST', path: '/management/instructions/lint', body, signal });
+  } catch (err) {
+    return { unavailable: true, error: err?.message || String(err) };
+  }
 }
 
 export function lint(text, options = {}) {

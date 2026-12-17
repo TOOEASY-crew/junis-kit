@@ -1,0 +1,5 @@
+{
+  "board": "build",
+  "goal": "<YOUR_BUILD_GOAL>. Done when every task passed review.",
+  "require_review": true
+}

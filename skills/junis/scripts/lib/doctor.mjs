@@ -9,7 +9,8 @@ import { KIT_VERSION, credentialsPath, customHostWarning, isUserLevelKey, kitHom
 import { httpRequest } from './http.mjs';
 import { SERVER_NAME, detectAgents } from './agents.mjs';
 import { readConfig } from './jsonc.mjs';
-import { fetchOrganizations, loadRemoteTools } from './kit-tools.mjs';
+import { callApi, fetchOrganizations, loadRemoteTools } from './kit-tools.mjs';
+import { kitBuild } from './build-id.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'junis.mjs');
 
@@ -97,6 +98,18 @@ export async function commandDoctor({ flags }) {
       const mode = fs.statSync(credentialsPath()).mode & 0o777;
       checks.push(check('credential_file', (mode & 0o077) === 0 || process.platform === 'win32', `${credentialsPath()} mode ${mode.toString(8)}`, `Run: chmod 600 ${credentialsPath()}`));
     }
+    // What the key may do (2026-12-14, GET /external/key — no scope needed). Information only: a platform without the route
+    // or a network problem does not fail the check list; a key close to expiry is pointed out.
+    try {
+      const info = await callApi({ method: 'GET', path: '/key', timeoutMs: 10_000 });
+      const scopes = Array.isArray(info?.scopes) ? info.scopes : [];
+      const days = Number.isFinite(info?.expires_in_days) ? info.expires_in_days : null;
+      const soon = days !== null && days <= 14;
+      checks.push(check('key_scopes', !soon, `${scopes.length} scope(s)${days !== null ? `, expires in ${days} day(s)` : ''}${scopes.length ? `: ${scopes.join(', ')}` : ''}`,
+        `The key expires soon. Make a new one at ${loginUrl(profile)} (or rotate it) and connect again.`));
+    } catch (err) {
+      checks.push(check('key_scopes', true, `not reported by this platform (${err.message})`));
+    }
     const userLevel = isUserLevelKey(profile.api_key);
     checks.push(check('key_type', userLevel, userLevel ? 'user-level key' : 'organization-level key', 'Building and managing squads needs a user-level key (jns_user_…). Running agents works with this key.'));
     if (userLevel) {
@@ -140,6 +153,7 @@ export async function commandDoctor({ flags }) {
   return {
     ok: failed.length === 0,
     kit_version: KIT_VERSION,
+    build: kitBuild(),
     environment: profile.env,
     ...(hostWarning ? { warning: hostWarning } : {}),
     checks,

@@ -21,7 +21,7 @@ const APPEND = '/management/wiki/content/append';
 const VERIFY = '/management/wiki/verify';   // (2026-11-10) a person confirms the page is correct today — text and version stay, the review timer restarts
 const LIST = '/management/wiki';            // every page key with its annotation; `search` keeps keys that contain the text
 const LINT = '/management/wiki/lint';       // (2026-11-10) deterministic check, no model call, changes nothing
-const USAGE = 'Usage: wiki get <file_key> [--out path] | wiki put <file_key> --file path|--text=s [--annotation s] [--summary s] [--min-chars n] [--yes] | wiki append <file_key> --file path|--text=s | wiki verify <file_key> | wiki list [--search text] | wiki lint';
+const USAGE = 'Usage: wiki get <file_key> [--out path] | wiki put <file_key> --file path|--text=s [--annotation s] [--summary s] [--min-chars n] [--yes] | wiki append <file_key> --file path|--text=s | wiki verify <file_key> | wiki list [--search text] | wiki lint | wiki lock|unlock <file_key> | wiki runs [<session_id>] [--limit n] [--scope me] | wiki undo-run <session_id> [--yes] | wiki redact <file_key> --version n [--clear-annotation] [--yes]';
 
 // The platform may normalise trailing whitespace; the comparison ignores it on both sides.
 export function sha256Stripped(text) {
@@ -213,15 +213,62 @@ export async function wikiList({ search } = {}) {
   return { ...(text ? { search: text } : {}), total: items.length, items };
 }
 
+// -- Locks, run history, redaction (2026-12-14, platform KNOW-I10 · I12) --
+const LOCK = '/management/wiki/lock';
+const BY_SESSION = '/management/wiki/versions/by-session';
+const ROLLBACK_SESSION = '/management/wiki/versions/rollback-session';
+const REDACT = '/management/wiki/versions/redact';
+
+// Lock or unlock a page (owner or admin): a locked page cannot be changed by agents or API keys (409 page_locked).
+export async function wikiLock(fileKey, locked) {
+  return callApi({ method: 'PUT', path: LOCK, body: { file_key: fileKey, locked: Boolean(locked) } });
+}
+
+// Read-only: the runs that wrote wiki pages ({runs}), or with sessionId the pages one run wrote ({pages, has_more}).
+export async function wikiRuns({ sessionId, limit, scope } = {}) {
+  const query = {};
+  if (sessionId) query.session_id = sessionId;
+  if (limit) query.limit = limit;
+  if (scope) query.scope = scope;
+  return callApi({ method: 'GET', path: BY_SESSION, query });
+}
+
+// Undo every page change one run made. Without confirm it is a dry run that returns the plan (pages, skipped with reasons);
+// the real undo needs confirm after the user saw that plan. `remaining > 0` = call again.
+export async function wikiUndoRun(sessionId, { confirm = false, scope } = {}) {
+  if (!sessionId) throw new KitError('undo_run needs session_id (from runs)', { code: 'usage' });
+  const body = { session_id: sessionId, dry_run: !confirm };
+  if (scope) body.scope = scope;
+  return callApi({ method: 'POST', path: ROLLBACK_SESSION, body });
+}
+
+// Erase one old version's text for good (a secret that was written there). Cannot be undone: needs confirm after the user agreed.
+export async function wikiRedact(fileKey, version, { pageId, clearAnnotation = false, confirm = false } = {}) {
+  if (!confirm) {
+    return {
+      status: 'needs_confirmation',
+      reason: `Redacting version ${version} of ${fileKey} erases that version's text for good. Fix the current page first if the secret is still there.`,
+      next_step: 'Tell the user exactly what will be erased and ask. Only if they agree, call again with confirmed=true.',
+    };
+  }
+  const body = { file_key: fileKey, version: Number(version), clear_annotation: Boolean(clearAnnotation) };
+  if (pageId) body.page_id = pageId;
+  return callApi({ method: 'POST', path: REDACT, body });
+}
+
 export async function commandWiki({ positionals, flags }) {
   const [action, fileKey] = positionals;
   if (!action) throw new KitError(USAGE, { code: 'usage' });
   if (action === 'lint') return wikiLint();
   if (action === 'list') return wikiList({ search: flags.search });
+  if (action === 'runs') return wikiRuns({ sessionId: positionals[1], limit: flags.limit, scope: flags.scope });
+  if (action === 'undo-run') return wikiUndoRun(positionals[1], { confirm: Boolean(flags.yes), scope: flags.scope });
   if (!fileKey) throw new KitError(USAGE, { code: 'usage' });
   if (action === 'get') return wikiGet(fileKey, { out: typeof flags.out === 'string' ? flags.out : undefined });
   if (action === 'put') return wikiPut(fileKey, flags);
   if (action === 'append') return wikiAppend(fileKey, flags);
   if (action === 'verify') return wikiVerify(fileKey);
+  if (action === 'lock' || action === 'unlock') return wikiLock(fileKey, action === 'lock');
+  if (action === 'redact') return wikiRedact(fileKey, flags.version, { pageId: flags.page_id, clearAnnotation: Boolean(flags.clear_annotation), confirm: Boolean(flags.yes) });
   throw new KitError(`Unknown wiki action "${action}". ${USAGE}`, { code: 'usage' });
 }

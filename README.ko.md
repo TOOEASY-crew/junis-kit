@@ -29,7 +29,7 @@ claude plugin install junis@junis-kit --scope user
 이 컴퓨터의 다른 지원 에이전트는 아래 명령으로 설치. 릴리스 태그에 고정한 설치임.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
 ```
 
 최신 커밋으로 설치하려면 아래 명령.
@@ -46,9 +46,9 @@ Desktop(`claude-desktop`, 설치기가 만든 `~/.junis-kit/dist/junis-skill.zip
 
 ```bash
 # 계획만 보여 주고 에이전트 설정은 바꾸지 않음
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
 # 일부 에이전트만
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
 # 스킬만 설치(Agent Skills를 읽는 모든 에이전트)
 npx skills add TOOEASY-crew/junis-kit -g
 ```
@@ -180,7 +180,7 @@ https://example.com/blog 를 매주 월요일 요약하는 스쿼드 만들고 �
 | 구성 | 역할 |
 | --- | --- |
 | 스킬(`skills/junis/`) | 운영 규칙, 알려진 함정 및 작업 종류별 참조 문서 21개 |
-| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 298개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
+| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 530개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
 | 설치기(`install.sh`, `junis.mjs install`) | 이 컴퓨터의 코딩 에이전트를 찾아 각각에 스킬 및 MCP 서버를 등록 |
 
 `skills/junis/scripts/junis.mjs` 및 `lib/` 모듈이 명령줄 도구, 브리지 및 설치기 역할을 맡음. Node.js
@@ -208,6 +208,9 @@ Claude Code는 full 모드를 씀. 주니스 도구 전체가 목록에 오르�
   full 모드(`install.sh`로 등록한 Claude Code, `--full`)에서는 플랫폼 도구가 `destructiveHint` 및 에이전트
   승인 창에 맡겨짐. `junis_api` 및 비밀 값 표시 읽기는 여전히 `needs_confirmation`을 돌려줌. 터미널
   없는 명령줄 실행은 `--yes`로 다시 실행할 때까지 종료 코드 2로 멈춤.
+- 요청마다 플랫폼 기록용으로 호출한 에이전트의 이름과 판(그 에이전트가 알린 값), 키트의 판과 설치 스크립트
+  지문, 도구나 명령 이름, 도구 호출마다 하나인 임의 번호를 실음. 메시지, 파일, 사용자를 가리키는 값은 싣지
+  않음. `JUNIS_KIT_CLIENT_ORIGIN=0`이면 싣지 않음.
 
 키트가 저장하는 것 전체, 키 폐기 방법 및 취약점 신고 방법은 [SECURITY.md](SECURITY.md) 참고.
 
@@ -244,7 +247,9 @@ junis.mjs install | uninstall | mcp [--lazy]
 ```
 
 `--help`가 모든 옵션을 보여 줌. 기다리는 시간보다 오래 걸리는 실행은 세션 id를 돌려줌. 키트는 같은
-실행을 두 번 보내지 않음.
+실행을 두 번 보내지 않음. 종료 코드는 0 성공, 1 실패, 2 잘못된 사용, 3 자격, 4 권한, 5 없음, 6 충돌이고
+모든 오류 JSON에 `action` 칸이 있음. 오류 코드 전체는 [docs/CLI.md](docs/CLI.md). 계속 기다리는 명령(`session
+wait`)은 다른 창의 로그인으로 그사이 저장된 키를 이어서 씀.
 
 | 변수 | 효과 |
 | --- | --- |
@@ -255,6 +260,10 @@ junis.mjs install | uninstall | mcp [--lazy]
 | `JUNIS_KIT_REF`, `JUNIS_KIT_REPO` | `install.sh`가 설치할 태그 또는 브랜치, 저장소 |
 | `JUNIS_API_BASE`, `JUNIS_MCP_URL`, `JUNIS_WEB_URL` | 주소 재정의(보안 절 참고) |
 | `JUNIS_ALLOW_CUSTOM_HOST` | `1`이면 `junis.ai` 밖 주소 허용, 이때 `status` 및 `doctor`가 그 호스트를 표시 |
+| `JUNIS_KIT_CLIENT_ORIGIN` | `0`이면 호출한 에이전트, 도구 이름, 요청 번호를 플랫폼에 알리지 않음(보안 절) |
+| `JUNIS_KIT_AUTH_REREAD` | `0`이면 실행 중인 명령이 키를 거절당한 뒤 저장된 키를 다시 읽지 않음 |
+| `JUNIS_KIT_LEGACY_EXIT` | `1`이면 0.1.0의 종료 코드(0, 1, 2)를 유지. `docs/CLI.md` 참고 |
+| `JUNIS_KIT_BACKGROUND_RUNS` | `1`이면 `run`이 플랫폼에 실행을 백그라운드로 시작하게(`Idempotency-Key` 포함) 하고 그 실행을 따라감. 없으면 종전처럼 답을 기다림 |
 | `JUNIS_KIT_SERVER_SKILLS` | `1`이면 브리지가 호스팅 서버에 스킬을 내주는지 묻고 중계함. 없으면 아무것도 묻지 않음(`docs/ARCHITECTURE.md`의 Server skills 절) |
 
 `junis.mjs doctor`를 실행하거나 에이전트에게 주니스 연결 확인을 요청하면 Node, 브리지, 호스팅 MCP
@@ -297,7 +306,8 @@ junis.mjs install | uninstall | mcp [--lazy]
 `README.ko.md`는 함께 고침.
 
 `main`의 모든 커밋이 플러그인 사용자에게 감. 고정 버전은 `install.sh` 및 태그(`JUNIS_KIT_REF`)로 설치. 릴리스 절차는
-`node scripts/build-manifests.mjs --set-version <x.y.z>` 및 `npm run check` 실행 뒤 그 커밋에 `v<x.y.z>` 태그.
+`docs/RELEASING.md`: 평가 한 번과 그 요약(`evals/history/`), `--set-version <x.y.z>`, CHANGELOG, `npm run check`,
+그 뒤 커밋과 `v<x.y.z>` 태그를 한 번에 push.
 
 ## 라이선스
 

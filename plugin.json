@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "junis",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Operate the Junis multi-agent platform by conversation: connect, build and tune agent squads, run them, read results and improve them.",
   "author": {
     "name": "TOOEASY Inc.",

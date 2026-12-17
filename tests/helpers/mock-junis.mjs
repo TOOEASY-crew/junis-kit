@@ -89,7 +89,9 @@ function decodeHeader(value) {
   return match ? Buffer.from(match[1], 'base64').toString('utf8') : value;
 }
 
-export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraTools = [], silentAnswer = false, personalKnowledge = false, serverSkills = false, discover = null } = {}) {
+export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraTools = [], silentAnswer = false, personalKnowledge = false, serverSkills = false, discover = null, backgroundRuns = 'ignore' } = {}) {
+  // `backgroundRuns` (`background: true` on the two run endpoints): 'ignore' = an older platform (the field is not read),
+  // 'new' = start the run and answer 202 at once (an Idempotency-Key resend answers the same 202), 'disabled' = 400.
   // `serverSkills`: the hosted server serves its guide as skills (resources + the skills extension in server/discover).
   // `discover`: replaces the server/discover result (capabilities a later server may advertise), or a function (req) => {status, body}.
   // `personalKnowledge`: the platform knows `space=me` and says which Knowledge it used; without it the query is ignored (an older platform).
@@ -124,6 +126,10 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     sessions: new Map(),
     toolResults: new Map(),
     requests: [],
+    // Keys the platform accepts (a test replaces one to model a key revoked and reissued).
+    validKeys: new Set([USER_KEY, ORG_KEY]),
+    // Every request's caller identity headers (the kit's origin headers) and its path.
+    origins: [],
     // Every MCP request: method, the protocol and Mcp-Name headers, params.
     mcpCalls: [],
     serverSkills,
@@ -134,14 +140,25 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     silentAnswer,
     // Set to {code, message}: the turn ended with an error the platform handled; the reply carries it as `junis_error`.
     runError: null,
+    // Set to a list of {url, filename, mime_type, size}: the files the turn made (agent route `files`, chat route `junis_files`,
+    // and the answer row's `files`).
+    turnFiles: null,
+    backgroundRuns,
+    // Every Idempotency-Key the run endpoints received, in order ({ route, key }).
+    idempotencyKeys: [],
+    // Background replies already given, by key (the platform's 24 h record).
+    backgroundAccepted: new Map(),
+    // 'before': the next background request is cut before anything starts · 'after': it starts, then the reply is cut.
+    loseNextBackground: null,
+    backgroundStarts: 0,
   };
 
   function authenticate(request) {
     const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.authorization || '')?.[1];
     const key = request.headers['x-api-key'] || bearer || '';
-    if (key !== USER_KEY && key !== ORG_KEY) return null;
+    if (!state.validKeys.has(key)) return null;
     const header = request.headers['x-organization-id'];
-    return { key, userLevel: key === USER_KEY, organizationId: header || ORG_A };
+    return { key, userLevel: key !== ORG_KEY, organizationId: header || ORG_A };
   }
 
   function send(response, status, body) {
@@ -163,7 +180,7 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
     session.messages.push({ event_id: crypto.randomUUID(), event_type: 'user_message', content: message, agent: null, created_at: new Date().toISOString() });
     await new Promise((resolve) => setTimeout(resolve, state.runDelayMs));
     const answer = state.silentAnswer ? '' : `[${agentName}] done: ${message}`;
-    if (answer) session.messages.push({ event_id: crypto.randomUUID(), event_type: 'assistant_message', content: answer, agent: agentName, created_at: new Date().toISOString() });
+    if (answer) session.messages.push({ event_id: crypto.randomUUID(), event_type: 'assistant_message', content: answer, agent: agentName, created_at: new Date().toISOString(), ...(state.turnFiles ? { files: state.turnFiles } : {}) });
     session.processing = false;
     return answer;
   }
@@ -300,6 +317,45 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
       if (!message) return send(response, 422, { detail: [{ loc: ['body', 'message'], msg: 'Field required' }] });
       const agent = orchestrator ? agents[0] : agents.find((entry) => entry.agent_id === match[1]);
       if (!agent) return send(response, 404, { detail: 'Agent not found' });
+      const runKey = request.headers['idempotency-key'];
+      if (runKey) state.idempotencyKeys.push({ route, key: runKey });
+      if (body.background === true && state.backgroundRuns === 'disabled') {
+        const error = { message: 'Background runs are turned off.', type: 'invalid_request_error', param: 'background', code: 'background_runs_disabled' };
+        return send(response, 400, { detail: { error }, error });
+      }
+      if (body.background === true && state.backgroundRuns === 'new') {
+        if (runKey && state.backgroundAccepted.has(runKey)) return send(response, 202, state.backgroundAccepted.get(runKey));
+        if (runKey && state.acceptingKeys?.has(runKey)) {
+          // The first request is still being accepted (it holds the key): the platform answers 409 outstanding, then the
+          // first request finishes starting its run.
+          state.acceptingKeys.delete(runKey);
+          const reply = { object: 'background_run', session_id: sessionId, status: 'running', started_at: new Date().toISOString() };
+          state.backgroundAccepted.set(runKey, reply);
+          state.backgroundStarts += 1;
+          runSession(sessionId, auth.organizationId, agent.name, message);
+          const error = { message: 'Another request with this Idempotency-Key is being accepted right now. Retry in a moment.',
+            type: 'invalid_request_error', param: 'Idempotency-Key', code: 'idempotency_request_outstanding' };
+          response.setHeader('Retry-After', '1');
+          return send(response, 409, { detail: { error }, error });
+        }
+        const lose = state.loseNextBackground;
+        state.loseNextBackground = null;
+        if (lose === 'before' || lose === 'accepting') {
+          if (lose === 'accepting' && runKey) (state.acceptingKeys ||= new Set()).add(runKey);
+          request.socket.destroy();
+          return undefined;
+        }
+        const reply = { object: 'background_run', session_id: sessionId, status: 'running', started_at: new Date().toISOString(),
+          links: { status: `/api/external/sessions/${sessionId}/status`, messages: `/api/external/sessions/${sessionId}/messages` } };
+        if (runKey) state.backgroundAccepted.set(runKey, reply);
+        state.backgroundStarts += 1;
+        runSession(sessionId, auth.organizationId, agent.name, message);
+        if (lose === 'after') {
+          request.socket.destroy();
+          return undefined;
+        }
+        return send(response, 202, reply);
+      }
       if (state.dropAfterMs) {
         // The load balancer cuts the connection; the run keeps going.
         setTimeout(() => request.socket.destroy(), state.dropAfterMs);
@@ -315,9 +371,10 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
           choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
           ...(state.runError ? { junis_error: state.runError } : {}),
+          ...(state.turnFiles ? { junis_files: state.turnFiles } : {}),
         });
       }
-      return send(response, 200, { id: 'agentcmpl-test', agent_id: agent.agent_id, agent_name: agent.name, session_id: sessionId, response: answer, created: 0, model: 'test/model', ...(state.runError ? { junis_error: state.runError } : {}) });
+      return send(response, 200, { id: 'agentcmpl-test', agent_id: agent.agent_id, agent_name: agent.name, session_id: sessionId, response: answer, created: 0, model: 'test/model', ...(state.runError ? { junis_error: state.runError } : {}), ...(state.turnFiles ? { files: state.turnFiles } : {}) });
     }
 
     if ((match = /^GET \/sessions\/([^/]+)\/status$/.exec(route))) {
@@ -470,6 +527,8 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === '/health') return send(response, 200, { status: 'ok' });
+    const h = request.headers;
+    state.origins.push({ path: url.pathname, name: h['x-junis-client-name'], version: h['x-junis-client-version'], via: h['x-junis-via'], tool: h['x-junis-tool'], requestId: h['x-request-id'], userAgent: h['user-agent'] });
     const work = url.pathname === '/mcp'
       ? handleMcp(request, response)
       : url.pathname === '/mcp/'
@@ -490,6 +549,7 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
   state.hideAvailableScopes = false; // refuse an unknown permission without listing the ones offered
   state.keyResultTtlMs = null; // how long the platform keeps an approved key for collection
   state.keyPollFailures = 0; // answer 503 to this many polls (a rolling deploy)
+  state.shortLivedKeys = false; // a platform with API_KEY_REFRESH_ENABLED: a short_lived request gets a refresh token
   async function handleKeyRequest(request, response, url) {
     const route = `${request.method} ${url.pathname.replace('/api/user/api-keys/device', '')}`;
     if (route === 'POST /start') {
@@ -513,7 +573,7 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
         }
       }
       const code = `CODE${state.keyRequests.size + 1}`;
-      state.keyRequests.set(code, { status: 'pending', challenge: body.poll_challenge, scopes: body.scopes ?? null, client: body.client_name });
+      state.keyRequests.set(code, { status: 'pending', challenge: body.poll_challenge, scopes: body.scopes ?? null, client: body.client_name, shortLived: body.short_lived === true });
       return send(response, 200, { device_code: code, verification_uri: `https://junis.test/auth/api-key?code=${code}`, expires_in: 600, interval: 1 });
     }
     if (route === 'GET /poll') {
@@ -541,7 +601,10 @@ export async function startMockJunis({ runDelayMs = 0, dropAfterMs = 0, extraToo
       const digest = crypto.createHash('sha256').update(verifier).digest('base64url');
       if (entry.challenge && digest !== entry.challenge) return send(response, 403, { detail: { error: 'invalid_verifier' } });
       state.keyRequests.delete(url.searchParams.get('code'));
-      return send(response, 200, { kind: 'api_key', api_key: USER_KEY, api_key_id: 'k-1', key_prefix: 'jns_user_test', scopes: entry.scopes || [] });
+      const refresh = entry.shortLived && state.shortLivedKeys
+        ? { short_lived: true, expires_at: new Date(Date.now() + 86_400_000).toISOString(), refresh_token: 'jns_rt_mockfirst', refresh_expires_at: '2027-03-01T00:00:00Z' }
+        : {};
+      return send(response, 200, { kind: 'api_key', api_key: USER_KEY, api_key_id: 'k-1', key_prefix: 'jns_user_test', scopes: entry.scopes || [], ...refresh });
     }
     return send(response, 404, { detail: 'Not Found' });
   }

@@ -67,6 +67,21 @@ describe('following runs', () => {
     }
   });
 
+  test('files the turn made are reported, and a turn without files reads as before', async () => {
+    // Before: a non-streaming run's files (platform 2026-12-10, RUN-A-4) were dropped — the agent said "attached" and nothing was.
+    const { mock, kitHome, env } = await loggedIn();
+    const files = [{ url: 'https://files.example.invalid/report.csv', filename: 'report.csv', mime_type: 'text/csv', size: 12 }];
+    for (const target of ['orchestrator', 'DigestWriter']) {
+      mock.state.turnFiles = files;
+      const run = await runCli(['run', target, 'make a file'], { env, kitHome });
+      assert.equal(run.json.status, 'completed', run.stdout);
+      assert.deepEqual(run.json.files, files);
+      mock.state.turnFiles = null;
+      const plain = await runCli(['run', target, 'no file'], { env, kitHome });
+      assert.equal(plain.json.files, undefined, plain.stdout);
+    }
+  });
+
   test('an empty answer from a platform that sends no reason reads as before', async () => {
     const { mock, kitHome, env } = await loggedIn();
     for (const runError of [null, {}, { code: 'X' }, { message: '   ' }, 'boom']) {

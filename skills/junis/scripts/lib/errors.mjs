@@ -3,6 +3,8 @@
 // importing each other.
 import { loginUrl, resolveProfile } from './config.mjs';
 
+export { ACTIONS, ERROR_CODES, EXIT, actionFor, exitCodeFor } from './error-codes.mjs';
+
 export function classifyToolError(message) {
   const text = String(message || '');
   if (/insufficient_scopes/i.test(text)) return 'insufficient_scopes';
@@ -50,9 +52,27 @@ export function explainError(error, profile = resolveProfile()) {
     not_found: 'Ids belong to one organization. List the resources in the target organization and use the id from that response.',
     conflict: 'The resource already exists, is in use, or the text to replace matched zero or several times. Read the current state, then retry with exact values.',
     confirm_cost: 'Nothing was started. The answer carries a cost estimate (model calls, token usage, platform fee, total; for a source whose size is not known in advance, the fee per model call). Show it to the user and, only after they agree, send the same request again with confirm_cost true (a body field; a query parameter on retry).',
-    preview_first: 'Replacing the whole knowledge map takes two steps: POST /brain/ontology/preview with the map, show the difference to the user, then PUT /brain/ontology with the same map and the confirm_token the preview returned. If the map changed since the preview, preview again.',
+    preview_first: /management\/confirm-tokens/.test(text)
+      ? 'This organization needs a confirm token for deletions and rollbacks through the API. POST /management/confirm-tokens {action, target_id} (it changes nothing), show its summary to the user, and only after they agree send the change again with that confirm_token (DELETE: ?confirm_token=…; the two rollback routes: in the body). 409 confirm_token_mismatch = the target changed — ask for a new one.'
+      : 'Replacing the whole knowledge map takes two steps: POST /brain/ontology/preview with the map, show the difference to the user, then PUT /brain/ontology with the same map and the confirm_token the preview returned. If the map changed since the preview, preview again.',
     invalid_request: 'A field failed validation; the message names it. Check the tool schema with describe before retrying.',
     rate_limited: 'Limits: 100 calls a minute per key (2,000 an hour for a personal key, 3,000 for an organization key) and 300 a minute per organization. Wait the Retry-After time; do not retry in a loop.',
   };
+  // Wiki (2026-12-14): a locked page and a redacted version are decisions a person made — retrying cannot succeed.
+  if (/page_locked/.test(text)) {
+    return { code, hint: 'An owner or admin locked this wiki page: agents and API keys cannot change it. Do not retry. Edit it in the web wiki editor, or an owner/admin unlocks it (junis_wiki action "unlock").' };
+  }
+  // A resend with the same Idempotency-Key of a run that failed after it had already used tools that may have changed
+  // something (2026-12-16): the platform will not run it again with that key, and running it again may repeat those effects.
+  if (/idempotency_run_failed_after_tools/.test(text)) {
+    return { code, hint: 'Do not send it again. The run failed after it had already used tools that may have changed something: read the session at messages_path to see what ran, tell the user, and only if they want it run again send it as a new request (a new key).' };
+  }
+  // A save that newly picks a turned-off or unregistered model (2026-12-16, platform Z1): choosing an active model fixes it.
+  if (/model_not_available/.test(text)) {
+    return { code, hint: 'The model named is turned off or not registered. Choose an active model from list_llm_models and save again; agents already running on it keep running.' };
+  }
+  if (/version_redacted/.test(text)) {
+    return { code, hint: 'That page version was redacted (its text is gone for good). Do not retry; read the current page or another version.' };
+  }
   return { code, hint: hints[code] || '' };
 }

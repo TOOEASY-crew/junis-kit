@@ -4,6 +4,7 @@
 // it to whatever URL a redirect names would either drop the Authorization
 // header (silent 401) or hand the key to another origin or scheme. A redirect
 // is reported as a configuration error instead.
+import { actionFor } from './error-codes.mjs';
 
 export class KitError extends Error {
   constructor(message, { code = 'error', status = 0, hint = '', detail = undefined } = {}) {
@@ -18,6 +19,8 @@ export class KitError extends Error {
   toJSON() {
     const out = { error: this.code, message: this.message };
     if (this.status) out.status = this.status;
+    // The kind of next step (docs/CLI.md); the hint says it in words.
+    out.action = actionFor(this);
     if (this.hint) out.hint = this.hint;
     if (this.detail !== undefined) out.detail = this.detail;
     return out;
@@ -98,6 +101,16 @@ async function httpRequestOnce(method, url, { headers = {}, body, timeoutMs = 60
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
+}
+
+// The error JSON for an exception that is not a KitError: a defect in the kit, not a platform answer.
+export function internalErrorJSON(err) {
+  return {
+    error: 'internal',
+    message: String(err?.message ?? err),
+    action: 'none',
+    hint: 'This is a bug in the kit. Report the command that was run and this message to the kit maintainers.',
+  };
 }
 
 export function parseJsonSafe(text) {

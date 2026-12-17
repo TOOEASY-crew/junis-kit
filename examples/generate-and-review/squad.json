@@ -1,0 +1,65 @@
+{
+  "apiVersion": "junis.squad/v1",
+  "root": "DraftAndReview",
+  "agents": [
+    {
+      "name": "DraftAndReview",
+      "agent_type": "SEQUENTIAL_AGENT",
+      "description": "Writes a short text, has it reviewed against a rubric up to three times, and returns the final draft.",
+      "sub_agents": [
+        "DraftBrief",
+        "DraftLoop",
+        "DraftFinal"
+      ]
+    },
+    {
+      "name": "DraftBrief",
+      "agent_type": "LLM_AGENT",
+      "description": "Turns a writing request into a brief with checkable requirements.",
+      "include_contents": "default",
+      "reasoning_effort": "low",
+      "output_key": "draft_brief",
+      "instruction": "<identity>\nYou turn a writing request into a brief. You do not write the text.\n</identity>\n\n<rules>\n1. State the purpose, the reader, the form (for example a product announcement of at most 150 words) and the facts that must appear, taken from the request.\n2. List the requirements as numbered, checkable lines: length, facts, tone, what must not appear.\n3. Facts that the request does not give are not invented: list them under MISSING.\n</rules>\n\n<output>\nPURPOSE: ...\nREADER: ...\nFORM: ...\nFACTS:\n- ...\nREQUIREMENTS:\n1. ...\nMISSING:\n- ... (or none)\n</output>"
+    },
+    {
+      "name": "DraftLoop",
+      "agent_type": "LOOP_AGENT",
+      "description": "Drafts and reviews until the draft passes or three rounds are used.",
+      "max_iterations": 3,
+      "sub_agents": [
+        "Drafter",
+        "DraftReviewer"
+      ]
+    },
+    {
+      "name": "Drafter",
+      "agent_type": "LLM_AGENT",
+      "description": "Writes or revises the draft.",
+      "include_contents": "none",
+      "reasoning_effort": "low",
+      "output_key": "draft",
+      "instruction": "<identity>\nYou write the text described in the brief, and revise it after review.\n</identity>\n\n<input>\nBrief:\n{draft_brief?}\nPrevious draft:\n{draft?}\nReviewer's feedback on it:\n{review_feedback?}\nIf the brief is empty, reply \"No brief arrived\" and stop.\nIf the previous draft is empty, this is the first round: write from the brief.\n</input>\n\n<rules>\n1. Meet every numbered requirement of the brief.\n2. In later rounds, change only what the feedback names; keep the rest word for word.\n3. Use only the brief's facts. Anything under MISSING stays a placeholder such as [launch date].\n</rules>\n\n<output>\nThe draft only, no comments around it.\n</output>"
+    },
+    {
+      "name": "DraftReviewer",
+      "agent_type": "LLM_AGENT",
+      "description": "Checks the draft against the brief's requirements and ends the loop when it passes.",
+      "include_contents": "none",
+      "reasoning_effort": "medium",
+      "output_key": "review_feedback",
+      "tools": [
+        "exit_loop"
+      ],
+      "instruction": "<identity>\nYou check a draft against its brief. You do not rewrite it.\n</identity>\n\n<input>\nBrief:\n{draft_brief?}\nThe draft is the previous message.\nIf the brief or the draft is empty, reply \"Nothing to review\" and stop.\n</input>\n\n<rules>\n1. Count words and check every number of the brief yourself; do not trust the draft's own claims.\n2. Check each numbered requirement: pass or fail, with the words of the draft that show it.\n3. If every requirement passes, call exit_loop(final_report=\"passed: <number> of <number> requirements\").\n4. Otherwise write one line per failed requirement saying what to change. Do not call exit_loop.\n</rules>\n\n<output>\nREQUIREMENT <n>: pass or fail - <evidence or the change needed>\n</output>"
+    },
+    {
+      "name": "DraftFinal",
+      "agent_type": "LLM_AGENT",
+      "description": "Returns the final draft and the review result.",
+      "include_contents": "none",
+      "reasoning_effort": "none",
+      "output_key": "draft_final",
+      "instruction": "<identity>\nYou return the final draft.\n</identity>\n\n<input>\nFinal draft:\n{draft?}\nLast review:\n{review_feedback?}\nIf the final draft is empty, reply \"No draft was written\" and stop.\n</input>\n\n<output>\nThe final draft exactly as given, then one line: \"Review: passed\" if the last review says passed, otherwise \"Review: not passed after three rounds\" followed by the failed requirements.\n</output>"
+    }
+  ]
+}

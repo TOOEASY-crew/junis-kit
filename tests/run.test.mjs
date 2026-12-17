@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { runCli, startBridge, tempDir } from './helpers/harness.mjs';
 import { USER_KEY, startMockJunis } from './helpers/mock-junis.mjs';
@@ -47,7 +49,7 @@ describe('running a squad from the command line', () => {
   test('an unknown agent name lists the agents that exist', async () => {
     const { mock, kitHome, env } = await setup();
     const result = await runCli(['run', 'nobody', 'hi'], { env, kitHome });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, 5); // agent_not_resolved: not found
     assert.ok(result.json.detail.candidates.includes('DigestWriter'));
     await mock.close();
   });
@@ -155,7 +157,7 @@ describe('running a squad from the command line', () => {
   test('status of a session this key cannot see is a clear not-found', async () => {
     const { mock, kitHome, env } = await setup();
     const result = await runCli(['session', 'status', '44444444-4444-4444-8444-444444444444'], { env, kitHome });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, 5); // not_found
     assert.equal(result.json.error, 'not_found');
     await mock.close();
   });
@@ -221,6 +223,227 @@ describe('running a squad through the bridge', () => {
     const schema = list.result.tools.find((tool) => tool.name === 'junis_run').inputSchema;
     assert.ok(schema.properties.wait_seconds.maximum < 60, 'Codex stops waiting for a tool after 60 seconds by default');
     await bridge.close();
+    await mock.close();
+  });
+});
+
+// A stored key replaced while a command runs (a login in another window, a key reissued on the web): the command
+// reads the file once more when the platform rejects its key, and goes on with the new key — reads only.
+describe('a key replaced while a command runs', () => {
+  const NEW_KEY = 'jns_user_testkey_second_0123456789';
+
+  function replaceStoredKey(kitHome, key) {
+    const file = path.join(kitHome, 'credentials.json');
+    const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+    store.profiles[store.current].api_key = key;
+    fs.writeFileSync(file, JSON.stringify(store));
+  }
+
+  async function waitWhileKeyChanges(env, { replaceFile }) {
+    const { mock, kitHome } = await setup({ runDelayMs: 1500 });
+    const first = await runCli(['run', 'orchestrator', 'long job', '--no-wait'], { env: { ...mock.env({ JUNIS_KIT_POLL_MS: '150' }), ...env }, kitHome });
+    assert.equal(first.json.status, 'running');
+    const waiting = runCli(['session', 'wait', first.json.session_id, '--wait-seconds', '10'], { env: { ...mock.env({ JUNIS_KIT_POLL_MS: '150' }), ...env }, kitHome });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    mock.state.validKeys = new Set([NEW_KEY]);
+    if (replaceFile) replaceStoredKey(kitHome, NEW_KEY);
+    const waited = await waiting;
+    await mock.close();
+    return waited;
+  }
+
+  test('session wait goes on with the key stored meanwhile', async () => {
+    const waited = await waitWhileKeyChanges({}, { replaceFile: true });
+    assert.equal(waited.code, 0, waited.stdout);
+    assert.equal(waited.json.status, 'completed');
+  });
+
+  test('with the same key in the file, the rejection ends the command as before', async () => {
+    const waited = await waitWhileKeyChanges({}, { replaceFile: false });
+    assert.equal(waited.code, 3, waited.stdout);
+    assert.equal(waited.json.error, 'unauthorized');
+  });
+
+  test('JUNIS_KIT_AUTH_REREAD=0 keeps the key the command started with', async () => {
+    const waited = await waitWhileKeyChanges({ JUNIS_KIT_AUTH_REREAD: '0' }, { replaceFile: true });
+    assert.equal(waited.code, 3, waited.stdout);
+  });
+
+  test('a write is not sent again, on the External API or the hosted server; a read through the hosted server is', async () => {
+    const { mock, kitHome } = await setup();
+    const savedHome = process.env.JUNIS_KIT_HOME;
+    process.env.JUNIS_KIT_HOME = kitHome;
+    try {
+      const { ExternalApi } = await import('../skills/junis/scripts/lib/api.mjs');
+      const { RemoteMcp, unwrapToolResult } = await import('../skills/junis/scripts/lib/mcp-remote.mjs');
+      const profile = { name: 'default', key_source: 'file' };
+      replaceStoredKey(kitHome, NEW_KEY);
+      mock.state.validKeys = new Set([NEW_KEY]);
+      const sent = (pattern) => mock.state.origins.filter((entry) => pattern.test(entry.path)).length;
+
+      const api = new ExternalApi({ apiBase: mock.apiBase, apiKey: USER_KEY, profile });
+      await assert.rejects(() => api.request('POST', '/agents', { body: { name: 'x' } }), (err) => err.status === 401);
+      assert.equal(sent(/\/agents$/), 1, 'a POST went once');
+      assert.ok(Array.isArray((await api.request('GET', '/agents')).items ?? []), 'a GET went again with the new key');
+      assert.equal(api.apiKey, NEW_KEY);
+
+      const before = sent(/^\/mcp$/);
+      const write = await new RemoteMcp({ url: mock.mcpUrl, apiKey: USER_KEY, profile }).callTool('create_agent', { name: 'x' });
+      assert.equal(write.isError, true);
+      assert.equal(sent(/^\/mcp$/) - before, 1, 'a tool that changes data went once');
+      const read = await new RemoteMcp({ url: mock.mcpUrl, apiKey: USER_KEY, profile }).callTool('list_agents', {});
+      assert.equal(unwrapToolResult(read).ok, true, 'a list_ tool went again with the new key');
+
+      const fromEnv = new RemoteMcp({ url: mock.mcpUrl, apiKey: USER_KEY, profile: { name: 'default', key_source: 'env' } });
+      assert.equal((await fromEnv.callTool('list_agents', {})).isError, true, 'a key from the environment is never replaced');
+    } finally {
+      if (savedHome === undefined) delete process.env.JUNIS_KIT_HOME;
+      else process.env.JUNIS_KIT_HOME = savedHome;
+      await mock.close();
+    }
+  });
+
+  // Review 2026-12-13: a login in another window may store the new key for another host under the same profile name.
+  // The rejected request's host never receives it.
+  test('a key stored meanwhile for another host is never sent to this one', async () => {
+    const { mock, kitHome } = await setup();
+    const savedHome = process.env.JUNIS_KIT_HOME;
+    process.env.JUNIS_KIT_HOME = kitHome;
+    try {
+      const { ExternalApi } = await import('../skills/junis/scripts/lib/api.mjs');
+      const { RemoteMcp } = await import('../skills/junis/scripts/lib/mcp-remote.mjs');
+      const profile = { name: 'default', key_source: 'file' };
+      const file = path.join(kitHome, 'credentials.json');
+      const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+      Object.assign(store.profiles[store.current], { api_key: NEW_KEY, api_base: 'https://api.junis.ai/api/external', mcp_url: 'https://mcp.junis.ai/mcp' });
+      fs.writeFileSync(file, JSON.stringify(store));
+      mock.state.validKeys = new Set([NEW_KEY]);
+      const keysSeen = () => mock.state.origins.length;
+
+      const api = new ExternalApi({ apiBase: mock.apiBase, apiKey: USER_KEY, profile });
+      const before = keysSeen();
+      await assert.rejects(() => api.request('GET', '/agents'), (err) => err.status === 401);
+      assert.equal(keysSeen() - before, 1, 'the GET was not sent again');
+      assert.equal(api.apiKey, USER_KEY);
+
+      const mcp = new RemoteMcp({ url: mock.mcpUrl, apiKey: USER_KEY, profile });
+      const read = await mcp.callTool('list_agents', {}).catch((err) => ({ isError: true, err }));
+      assert.equal(read.isError, true);
+      assert.equal(mcp.apiKey, USER_KEY, 'the key stored for another host stays with that host');
+    } finally {
+      if (savedHome === undefined) delete process.env.JUNIS_KIT_HOME;
+      else process.env.JUNIS_KIT_HOME = savedHome;
+      await mock.close();
+    }
+  });
+});
+
+// Platform EXT-I03 (2026-12-10): JUNIS_KIT_BACKGROUND_RUNS=1 sends `background: true` with an Idempotency-Key and follows the run;
+// the one resend reuses the key, so a platform that already took the request never starts a second run. Default off = unchanged.
+describe('background runs with an idempotency key (JUNIS_KIT_BACKGROUND_RUNS)', () => {
+  async function setupBg(options, on = true) {
+    const mock = await startMockJunis(options);
+    servers.push(mock);
+    const kitHome = tempDir();
+    const env = mock.env({ JUNIS_KIT_POLL_MS: '150', ...(on ? { JUNIS_KIT_BACKGROUND_RUNS: '1' } : {}) });
+    const login = await runCli(['login', '--key-stdin'], { env, kitHome, input: `${USER_KEY}\n` });
+    assert.equal(login.code, 0, login.stdout);
+    await runCli(['org', 'use', 'globex'], { env, kitHome });
+    return { mock, kitHome, env };
+  }
+  const runRequests = (mock) => mock.state.requests.filter((entry) => /completions$/.test(entry.route));
+
+  test('off by default: no background field and no key', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new' }, false);
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    assert.equal(runRequests(mock)[0].body.background, undefined);
+    assert.deepEqual(mock.state.idempotencyKeys, []);
+    assert.equal(mock.state.backgroundStarts, 0);
+    await mock.close();
+  });
+
+  for (const target of ['orchestrator', 'digestwriter']) {
+    test(`on: ${target} starts once with one key and is followed to its answer`, async () => {
+      const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new', runDelayMs: 300 });
+      const result = await runCli(['run', target, 'hello'], { env, kitHome });
+      assert.equal(result.json.status, 'completed', result.stdout);
+      assert.match(result.json.response, /done: hello/);
+      assert.equal(runRequests(mock)[0].body.background, true);
+      assert.equal(mock.state.idempotencyKeys.length, 1);
+      assert.match(mock.state.idempotencyKeys[0].key, /^[0-9a-f-]{36}$/);
+      assert.equal(mock.state.backgroundStarts, 1);
+      await mock.close();
+    });
+  }
+
+  test('on, older platform: the field is ignored and the answer comes back as before', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'ignore' });
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    assert.equal(userMessages(mock).length, 1);
+    await mock.close();
+  });
+
+  test('on, background turned off on the platform: sent once more the old way, without the key', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'disabled' });
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    const sent = runRequests(mock);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].body.background, undefined);
+    assert.equal(mock.state.idempotencyKeys.length, 1, 'the plain request carries no key');
+    assert.equal(userMessages(mock).length, 1);
+    await mock.close();
+  });
+
+  test('on, the request never arrived: resent once with the same key, one run', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new', runDelayMs: 200 });
+    mock.state.loseNextBackground = 'before';
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    const keys = mock.state.idempotencyKeys.map((entry) => entry.key);
+    assert.equal(keys.length, 2);
+    assert.equal(keys[0], keys[1], 'the resend reuses the key');
+    assert.equal(mock.state.backgroundStarts, 1);
+    assert.equal(userMessages(mock).length, 1);
+    await mock.close();
+  });
+
+  // (2026-12-13) The resend meets the first request still holding the key: 409 outstanding means "still starting", not a
+  // failure — the kit keeps following the run (a failed result would invite the user to send it again: a second run).
+  test('on, the resend meets 409 outstanding: still followed to the one run, not failed', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new', runDelayMs: 200 });
+    mock.state.loseNextBackground = 'accepting';
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    assert.match(result.json.response, /done: hello/);
+    const keys = mock.state.idempotencyKeys.map((entry) => entry.key);
+    assert.equal(keys.length, 2);
+    assert.equal(keys[0], keys[1]);
+    assert.equal(mock.state.backgroundStarts, 1);
+    assert.equal(userMessages(mock).length, 1);
+    await mock.close();
+  });
+
+  test('on, the reply was lost after the run started: followed, never resent', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new', runDelayMs: 400 });
+    mock.state.loseNextBackground = 'after';
+    const result = await runCli(['run', 'orchestrator', 'hello'], { env, kitHome });
+    assert.equal(result.json.status, 'completed', result.stdout);
+    assert.equal(mock.state.idempotencyKeys.length, 1);
+    assert.equal(mock.state.backgroundStarts, 1);
+    await mock.close();
+  });
+
+  test('on, a session id the caller chose is never resent', async () => {
+    const { mock, kitHome, env } = await setupBg({ backgroundRuns: 'new' });
+    mock.state.loseNextBackground = 'before';
+    const id = '44444444-4444-4444-8444-444444444444';
+    const result = await runCli(['run', 'orchestrator', 'hello', '--session', id], { env, kitHome });
+    assert.equal(result.json.status, 'unknown', result.stdout);
+    assert.equal(mock.state.idempotencyKeys.length, 1);
+    assert.equal(mock.state.backgroundStarts, 0);
     await mock.close();
   });
 });

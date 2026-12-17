@@ -1,0 +1,20 @@
+[
+  {
+    "name": "daily-brief",
+    "prompt": "Daily brief: <YOUR_TOPICS>",
+    "schedule_type": "daily",
+    "schedule_config": {
+      "time": "07:30"
+    },
+    "enabled": false,
+    "metadata": {
+      "contract": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 12,
+        "must_include": [
+          "Sources"
+        ]
+      }
+    }
+  }
+]

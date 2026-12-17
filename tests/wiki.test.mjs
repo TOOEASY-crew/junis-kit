@@ -55,7 +55,7 @@ describe('wiki get', () => {
   test('a missing page is a not_found error', async () => {
     const kitHome = await loggedInHome();
     const result = await runCli(['wiki', 'get', 'nope/none'], { env: mock.env(), kitHome });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, 5); // not_found
     assert.equal(result.json.error, 'not_found');
   });
 });
@@ -153,7 +153,7 @@ describe('wiki put', () => {
     const kitHome = await loggedInHome();
     mock.state.wikiBehavior = { bumpOnGet: true };
     const result = await runCli(['wiki', 'put', 'policies/returns', '--text=Returns within 7 days.', '--yes'], { env: mock.env(), kitHome });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, 6); // conflict
     assert.equal(result.json.error, 'conflict');
     assert.equal(result.json.status, 409);
     assert.equal(result.json.detail.read_version, 3);
@@ -177,7 +177,7 @@ describe('wiki put', () => {
     mock.state.wikiBehavior = { forbidGet: true };
     const before = requests('PUT /management/wiki/content').length;
     const result = await runCli(['wiki', 'put', 'policies/returns', '--text=whatever', '--yes'], { env: mock.env(), kitHome });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, 4); // 403: permission
     assert.equal(result.json.status, 403);
     assert.equal(requests('PUT /management/wiki/content').length, before);
   });
@@ -216,7 +216,7 @@ describe('wiki verify and lint', () => {
     assert.equal(result.json.review_due, false);
     assert.equal(result.json.content, undefined, 'verify does not echo the page body');
     const missing = await runCli(['wiki', 'verify', 'nope/none'], { env: mock.env(), kitHome });
-    assert.equal(missing.code, 1);
+    assert.equal(missing.code, 5); // not_found
     assert.equal(missing.json.error, 'not_found');
   });
 

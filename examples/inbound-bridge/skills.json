@@ -1,0 +1,7 @@
+{
+  "assign": {
+    "InboundReader": [
+      "event-envelope"
+    ]
+  }
+}

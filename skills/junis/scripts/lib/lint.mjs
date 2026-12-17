@@ -39,15 +39,15 @@ function isStateReference(value) {
 
 const SECRET_PATTERNS = [
   ['Junis API key', /jns_[a-z]+_[A-Za-z0-9_-]{16,}/],
-  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,}/],
-  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
-  ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{30,}/],
-  ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/],
+  ['OpenAI-style key', /(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}/],
+  ['Slack token', /(?<![A-Za-z0-9_])xox[abprs]-[A-Za-z0-9-]{10,}/],
+  ['GitHub token', /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}/],
+  ['AWS access key', /(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/],
   ['Bearer token', /Bearer\s+[A-Za-z0-9._-]{24,}/],
-  ['Stripe-style key', /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/], // pk_live_ is a publishable key, meant for web pages
-  ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
-  ['Slack app token', /\bxapp-\d-[A-Za-z0-9-]{20,}/],
-  ['JSON Web Token', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  ['Stripe-style key', /(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,}/], // pk_live_ is a publishable key, meant for web pages
+  ['Google API key', /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/],
+  ['Slack app token', /(?<![A-Za-z0-9_])xapp-\d-[A-Za-z0-9-]{20,}/],
+  ['JSON Web Token', /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
   // The header alone is only a name; key material must follow it.
   // (Old-style encrypted keys put "Proc-Type:" and "DEK-Info:" lines before it.)
   ['Private key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----\s*(?:[A-Za-z-]+:[^\n]*\n\s*)*[A-Za-z0-9+/=]{40,}/],
@@ -70,6 +70,9 @@ function lineIndex(text) {
   };
 }
 
+const TEXT_CAP = 120;
+const snippet = (raw) => (raw.length <= TEXT_CAP ? raw : `${raw.slice(0, TEXT_CAP)}…`);
+
 export function lintInstruction(text, { allowedKeys = [] } = {}) {
   const allowed = new Set([...KNOWN_STATE_KEYS, ...allowedKeys]);
   const findings = [];
@@ -80,32 +83,51 @@ export function lintInstruction(text, { allowedKeys = [] } = {}) {
   // and `\{name}` are literal text). The same matches, found from the
   // innermost brace and widened left over the opening run, in linear time
   // (that pattern backtracks quadratically on a long run of "{").
+  // 2026-12-14: one pass decides every brace run the way the platform's own
+  // check does (app/utils/instruction_lint.py — the reference): the text of a
+  // finding is the whole run, and an optional run `{name?}` with any brace
+  // count or an app:/user:/temp: prefix is a note.
+  const notes = [];
   for (const found of text.matchAll(/\{[^{}]*\}+/g)) {
     let start = found.index;
     while (start > 0 && text[start - 1] === '{') start -= 1;
     if (start > 0 && (text[start - 1] === '$' || text[start - 1] === '\\')) continue;
-    const match = { 0: text.slice(start, found.index) + found[0], index: start };
-    const inner = match[0].replace(/^\{+/, '').replace(/\}+$/, '').trim();
-    if (inner.replace(/\?$/, '').startsWith('artifact.')) {
+    const raw = text.slice(start, found.index) + found[0];
+    const inner = raw.replace(/^\{+/, '').replace(/\}+$/, '').trim();
+    const name = inner.endsWith('?') ? inner.slice(0, -1) : inner;
+    if (name.trim().startsWith('artifact.')) {
       findings.push({
         level: 'error',
         rule: 'brace-artifact',
-        line: lineAt(match.index),
-        text: match[0],
+        line: lineAt(start),
+        text: snippet(raw),
         message: 'Artifact references are not supported: every run of this agent fails, and saving a new one is rejected.',
         fix: 'Remove it or describe the input in words.',
       });
       continue;
     }
-    if (!inner || inner.endsWith('?')) continue;
-    if (!isStateReference(inner) || allowed.has(inner)) continue;
+    if (!inner || !isStateReference(name)) continue; // the runtime leaves it as written
+    if (inner.endsWith('?')) {
+      if (!allowed.has(name)) {
+        notes.push({
+          level: 'note',
+          rule: 'optional-key',
+          line: lineAt(start),
+          text: snippet(raw),
+          message: `Resolves to an empty string unless an earlier agent in the same run wrote output_key "${name}".`,
+          fix: 'Confirm the producer runs first, and tell the agent what to do when the value is empty.',
+        });
+      }
+      continue;
+    }
+    if (allowed.has(name)) continue;
     findings.push({
       level: 'error',
       rule: 'brace-state-key',
-      line: lineAt(match.index),
-      text: match[0],
-      message: `The runtime reads ${match[0]} as a session-state key; when the key is absent it becomes an empty string, silently removing this text.`,
-      fix: `Use the optional form {${inner}?} if this is another agent's output_key, otherwise write <${inner}> or plain words.`,
+      line: lineAt(start),
+      text: snippet(raw),
+      message: `The runtime reads ${snippet(raw)} as a session-state key; when the key is absent it becomes an empty string, silently removing this text.`,
+      fix: `Use the optional form {${name}?} if this is another agent's output_key, otherwise write <${name}> or plain words.`,
     });
   }
 
@@ -122,17 +144,7 @@ export function lintInstruction(text, { allowedKeys = [] } = {}) {
     });
   }
 
-  for (const match of text.matchAll(/\{([\p{L}_][\p{L}\p{N}_]*)\?\}/gu)) {
-    if (allowed.has(match[1])) continue;
-    findings.push({
-      level: 'note',
-      rule: 'optional-key',
-      line: lineAt(match.index),
-      text: match[0],
-      message: `Resolves to an empty string unless an earlier agent in the same run wrote output_key "${match[1]}".`,
-      fix: 'Confirm the producer runs first, and tell the agent what to do when the value is empty.',
-    });
-  }
+  findings.push(...notes);
 
   return {
     ok: findings.every((finding) => finding.level !== 'error'),

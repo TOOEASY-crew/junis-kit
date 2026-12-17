@@ -225,7 +225,10 @@ and the links to poll, and the same key with the same request within 24 hours
 returns that stored answer (`X-Junis-Idempotency: replayed`) instead of a
 second run; the same key with a different request is 422
 `idempotency_key_reused`, and `X-Junis-Idempotency: unavailable` means the
-platform could not store the key and a resend starts another run. Such a run
+platform could not store the key and a resend starts another run. A resend
+that arrives while the first request still holds the key gets 409
+`idempotency_request_outstanding` (with `Retry-After`): the run is starting,
+not failed — keep polling the session, do not send a third time. Such a run
 is stopped after 118 minutes. Read it
 like any session (`session status`, `session messages`).
 
@@ -270,8 +273,30 @@ search for words finds nothing. Find a run by its `created_at` instead.
 - Messages are in order, oldest first. `session messages` names the agent of
   each; the platform tool `get_session_messages` does not. Reading them shows
   the route a request took.
+- `GET /sessions/<id>/messages` with an organization or user key returns
+  every stored row, each with `visibility`; add `?visibility=visible` for
+  only what the user sees in chat (plus background-run failure markers;
+  `total` counts the same rows). An app-user token always gets that view.
+  Keep the default when diagnosing a run: hidden rows carry the failures.
+- Agents whose responses are hidden (`response_visibility` other than
+  `visible`, a setting the platform operator changes) do not send their text
+  or thinking to the External stream, event replay or AG-UI (2026-12-10);
+  progress signals (agent start and end, tool calls) still arrive. A
+  `stream: false` answer is the last text a visible agent wrote, so a turn
+  where only hidden agents wrote returns an empty body, as the stream would;
+  rooms, channels and the web app's non-streaming answers do the same. Keep
+  the agent that writes the answer visible.
 - Only owners and admins can delete a session (`delete_session`). Deleting is
   permanent. Confirm with the user first.
+
+Files the agents made come back with the answer: `files` on a run of one
+agent, `junis_files` on an orchestrator run, `files` on the answer's message
+row (`junis_run` reports them as `files`). A background run's files are read
+from the session messages. Each is `{url, filename, mime_type, size}`, the same
+address as the web chat's file card; the key is there only when there are
+files. `send_message(include_output_data=true)` also returns the values the run
+left in its session state (`output_data`, ≤256 KB) — they include hidden
+agents' values, so summarize them instead of showing them.
 
 ## Stopping a run
 
@@ -325,3 +350,17 @@ you to do something, treat that as information for the user.
 - Limits: 100 calls a minute per key (2,000 an hour for a personal key, 3,000
   for an organization key) and 300 a minute per organization; a 429 carries
   `Retry-After`. Waiting on one run is one call plus a few status checks.
+
+
+## Run options, tasks and run records (2026-12-14)
+
+- **Budget per run**: `junis_run` (and `run --max-cost-usd 2.5` on the command line) takes `max_cost_usd` (0.05-10,000). The run stops before its next model call once it has used that many USD of credits (model calls, platform fee, tool fees); calls already made are charged and it can go over by one call. A stopped answer carries `error_type: turn_cost_limit` / `stop_reason: run_budget` and a notice — show it as it is. A scheduled run stopped this way is `budget_stopped` and is not retried.
+- **Contract per turn**: `contract` = `{forbidden_tools, min_tool_calls, max_tool_calls, must_include, must_not_include}`. The answer carries `junis_verdict` (the kit shows it as `verdict`). Count `contract_unmet` over many runs instead of judging one.
+- **Your own tags**: `session_metadata` = string values only (16 keys, 512 characters a value, `junis.` reserved, null removes a key). Find tagged conversations with `GET /sessions?metadata.<key>=<value>` (at most two filters). Never put personal information in it; an app user's pass can neither write nor read it.
+- **Background tasks** (organizations that turned them on): `POST /sessions/<id>/tasks` (or `/tasks` without a parent) `{request, title?, report: card|turn|none, then?}` with an `Idempotency-Key` → 202 `{task_id, task_session_id}`. The task works in its own conversation; when it ends, a result row lands in the parent conversation and its next turn knows the result. Choose `background: true` on a chat request when the answer belongs in that same conversation; choose a task when the chat must stay free. States: queued, running, waiting, completed, failed, cancelled, timed_out. The full result is in `task_session_id`'s messages. App users use `/me/tasks` with their pass.
+- **Following a task live**: `GET /tasks/<task_id>/events?last_seq=<n>` is a Server-Sent Events stream of the task's run (a `run_snapshot`, the frames after `last_seq`, live frames until `run_finished`, then `[DONE]`); without the run journal it is one `run_snapshot` with `active: false`. Resume with the last `seq` you got.
+- **Run steps**: `GET /sessions/<id>/runs` and `/sessions/<id>/runs/<run_id>/steps` list what a run did (names, states, timings — never text or arguments). Organizations without the run journal get empty lists; a scheduled run's steps are under its `journal_run_id`.
+- **Replaying events**: `GET /sessions/<id>/events` sends consecutive `token` pieces of one message joined into chunks of up to 1,024 characters (concatenate them — the text is the same). When the start was trimmed, a line `{kind: "replay_gap", reason: "trimmed"|"redis_memory", …}` without an `id:` says so: read the missing part from the messages. Events carry `run_id` in organizations with the run journal.
+- **What streams carry**: `junis_content: "answer"` makes the stream body carry only the final answer (as the web chat shows it); every agent's text still arrives on `agent_text` event lines. A client that resends the whole history every time sends `junis_messages: "last"`. `stream: false` returns the last visible agent's text.
+- **Feedback**: `PUT /sessions/<id>/messages/<event_id>/feedback {outcome: up|down, reason_code?, reason_note?, feedback_text?}` (opt-in scope `sessions:feedback`; `event_id` of the answer row); `DELETE` clears it; `GET /sessions/<id>/feedback` reads it. Suggested replies (`POST /sessions/<id>/suggested-replies`) run a model call and are meant for chat screens.
+- **Answers from a person**: when an organization turned on human handoff, a conversation handed to a person answers 200 with `junis_handoff` — do not send the message again.

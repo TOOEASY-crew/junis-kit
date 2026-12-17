@@ -31,7 +31,7 @@ needs ("any agent, one install, everything by conversation"):
 | --- | --- | --- | --- | --- |
 | What it carries | Judgement (how, when, why) | Capability (what exists) | Both, one client | Both, every client |
 | Where the API key lives | Nowhere (no tools) | In every agent's MCP config, plain text | Plugin config | One 0600 file; every agent config is secret-free |
-| Context cost per session | ~100 words always, body on trigger | ~444 KB tool JSON (298 tools) + 1.9 K-char instructions (128 K-char guide on demand) | Same as hosted | Full mode: names only (Claude Code defers schemas); lazy mode: ~10 KB; 1.5 K-char instructions |
+| Context cost per session | ~100 words always, body on trigger | ~762 KB tool JSON (530 tools) + 1.9 K-char instructions (164 K-char guide on demand) | Same as hosted | Full mode: names only (Claude Code defers schemas); lazy mode: ~10 KB; 1.5 K-char instructions |
 | Reaches which agents | Any agent that reads a skills folder, but with no way to act | Any MCP client, with no guidance | Claude Code only | Claude Code, Codex, Cursor, Gemini CLI, VS Code, Copilot CLI, OpenCode, Devin Desktop, Claude Desktop (skill by ZIP); behaviour measured in Claude Code only |
 | Runs longer than a tool call | n/a | Die at the client's limit (60–240 s); model is told nothing | Same | Job handle: session id chosen first, bounded wait, follow by id, never resend |
 | Destructive calls | A rule in text | `destructiveHint` annotations, no confirmation step | Hook, plugin route only | The hosted annotations in full mode; one shared list for `needs_confirmation` in lazy mode, on `junis_api` and for secret-revealing reads in full mode, and for a hook in the Claude Code plugin (MCP tools and the CLI through Bash) |
@@ -96,7 +96,7 @@ which is what the installer and `doctor` exist for.
   truncates server instructions at 2,048 characters; other clients load
   everything. Hence the kit's two modes and its 1.5 K-character instructions.
   The hosted server now does the same: about 1.9 K characters of
-  instructions, and a 128 K-character guide fetched on demand with
+  instructions, and a 164 K-character guide fetched on demand with
   `get_guide`, whole or one section at a time. Tool search, code execution
   over MCP and skills-plus-MCP are the published techniques; the kit uses the
   first (lazy mode) and the third.

@@ -107,6 +107,14 @@ function finalAnswer(page) {
   return { response: '', agent: '' };
 }
 
+// Files the turn produced (platform 2026-12-10): `files` on the agent route and
+// on message rows, `junis_files` on the orchestrator route. Only a non-empty
+// list is reported; without one the result is exactly as before.
+function turnFiles(value) {
+  const files = Array.isArray(value?.files) ? value.files : value?.junis_files;
+  return Array.isArray(files) && files.length ? { files } : {};
+}
+
 function shapeResponse(agent, data, sessionId, started) {
   const text = agent.kind === 'orchestrator' ? data?.choices?.[0]?.message?.content ?? '' : data?.response ?? '';
   const base = {
@@ -139,6 +147,9 @@ function shapeResponse(agent, data, sessionId, started) {
     status: text ? 'completed' : 'finished_without_text',
     ...base,
     ...clip(text),
+    ...turnFiles(data),
+    // The turn's contract verdict (2026-12-14) — only when the request carried a contract.
+    ...(data?.junis_verdict && typeof data.junis_verdict === 'object' ? { verdict: data.junis_verdict } : {}),
   };
 }
 
@@ -197,6 +208,7 @@ async function readFromPlatform(api, sessionId, started, { baseline = null } = {
     agent: answer.agent,
     ...clip(answer.response),
     ...(answered?.created_at ? { answered_at: answered.created_at } : {}),
+    ...turnFiles(answered),
     elapsed_s: elapsedSince(started),
     recovered: true,
   };
@@ -209,7 +221,75 @@ function wholeNumber(value) {
   return undefined;
 }
 
-function launch(api, agent, message, sessionId, { baseline = 0, chosen = false, maxLlmCalls, attachments } = {}) {
+// JUNIS_KIT_BACKGROUND_RUNS=1 (default off): the run request asks the platform to start the run and answer 202 at
+// once (`background: true`) with an Idempotency-Key, and the kit follows the run on the platform. The key makes the
+// one resend below safe: a platform that already took the first request answers it with the same 202 instead of
+// starting a second run. A platform without the field answers the run as before (200 with the answer).
+const BACKGROUND_RUNS = process.env.JUNIS_KIT_BACKGROUND_RUNS === '1';
+const LOST = (err) => err.code === 'timeout' || err.code === 'network' || (err.status >= 502 && err.status <= 504);
+const refusalCode = (err) => err?.detail?.error?.code || err?.detail?.detail?.error?.code;
+const accepted = (data) => data && typeof data === 'object' && data.object === 'background_run' && typeof data.session_id === 'string';
+// A resend that meets the first request still holding the key (or its run still going) is answered 409 with one of these codes:
+// the run was not started twice and is not failed — keep following it (a "failed" result would invite a second send).
+const STILL_RUNNING = new Set(['idempotency_request_outstanding', 'idempotency_run_in_progress']);
+const refusalSession = (err) => err?.detail?.error?.session_id || err?.detail?.detail?.error?.session_id;
+
+// Follow a run on the platform until it ends. `resend` (background mode only): send the same request with the same
+// Idempotency-Key once more when the session stayed invisible six polls in a row and the kit chose the id itself.
+async function follow(api, agent, sessionId, started, { baseline = 0, chosen = false, resend = null } = {}) {
+  let misses = 0;
+  let errors = 0;
+  let lastError = '';
+  const deadline = started + REQUEST_TIMEOUT_MS;
+  for (;;) {
+    await sleep(POLL_INTERVAL_MS);
+    try {
+      const state = await readFromPlatform(api, sessionId, started, { baseline });
+      errors = 0;
+      if (state.status === 'not_found') {
+        misses += 1;
+        if (misses >= 6) {
+          // A session id the caller chose may belong to another user; the platform then runs in a
+          // session of its own, which this id never shows. Only an id made here proves "never sent".
+          if (chosen) {
+            return { status: 'unknown', session_id: sessionId, agent: agent.name, note: 'No session with this id appeared on the platform. If the id belongs to another user, the run went to a new session: check list_sessions before sending the request again.' };
+          }
+          if (resend) {
+            const again = resend;
+            resend = null;   // once
+            misses = 0;
+            try {
+              const data = await again();
+              if (!accepted(data)) return shapeResponse(agent, data, sessionId, started);   // the platform answered the run itself
+              sessionId = data.session_id;
+            } catch (err) {
+              if (err.status === 409 && STILL_RUNNING.has(refusalCode(err))) {
+                if (typeof refusalSession(err) === 'string') sessionId = refusalSession(err);
+                continue;   // still starting or running on the platform — follow it, never send a third time
+              }
+              if (!LOST(err)) return { status: 'failed', session_id: sessionId, agent: agent.name, error: err.message, hint: err.hint || undefined, http_status: err.status || undefined };
+            }
+            continue;
+          }
+          return { status: 'not_started', session_id: sessionId, note: 'The request never reached the platform. It is safe to send it again.' };
+        }
+        continue;
+      }
+      if (state.status !== 'running') return state;
+    } catch (pollError) {
+      errors += 1;
+      lastError = pollError.message;
+      if (errors >= 30) {
+        return { status: 'unknown', session_id: sessionId, agent: agent.name, error: lastError, note: 'The run could not be followed (the status endpoint kept failing). Check the session later with junis_run_status or list_sessions; do not send the request again.' };
+      }
+    }
+    if (Date.now() > deadline) {
+      return { status: 'unknown', session_id: sessionId, agent: agent.name, note: 'The run outlasted the platform limit while the connection was lost. Read the session messages.' };
+    }
+  }
+}
+
+function launch(api, agent, message, sessionId, { baseline = 0, chosen = false, maxLlmCalls, attachments, options = {} } = {}) {
   const started = Date.now();
   const path = agent.kind === 'orchestrator' ? '/v1/chat/completions' : `/agents/${agent.id}/completions`;
   const body =
@@ -218,53 +298,38 @@ function launch(api, agent, message, sessionId, { baseline = 0, chosen = false, 
       : { message, session_id: sessionId, stream: false };
   // Run budget: lowers the saved model-call limit for this run only; omitted = the request is unchanged.
   if (Number.isInteger(maxLlmCalls) && maxLlmCalls >= 1) body.max_llm_calls = maxLlmCalls;
+  // Run options (2026-12-14): a USD budget, your own conversation tags, success criteria for this turn. Each is sent only when given.
+  for (const key of ['max_cost_usd', 'session_metadata', 'contract']) {
+    if (options[key] !== undefined && options[key] !== null) body[key] = options[key];
+  }
   // Attachments: links go into the body; local files travel with it as multipart parts. None = the request is unchanged.
   if (attachments?.urls?.length) body.files = attachments.urls;
   const files = attachments?.files?.length ? attachments.files : undefined;
+  // Background mode: one key for this run, reused by its one resend. Off = the request is exactly as before.
+  const runKey = BACKGROUND_RUNS ? crypto.randomUUID() : null;
+  if (runKey) body.background = true;
+  const send = (payload = body, key = runKey) =>
+    api.request('POST', path, { body: payload, files, timeoutMs: REQUEST_TIMEOUT_MS, ...(key ? { headers: { 'Idempotency-Key': key } } : {}) });
 
   const job = { sessionId, agent: agent.name, started, settled: false, outcome: null };
-  job.promise = api
-    .request('POST', path, { body, files, timeoutMs: REQUEST_TIMEOUT_MS })
-    .then((data) => shapeResponse(agent, data, sessionId, started))
+  job.promise = send()
+    .then((data) => (accepted(data) ? follow(api, agent, data.session_id, started, { baseline }) : shapeResponse(agent, data, sessionId, started)))
     .catch(async (err) => {
-      const lostConnection = err.code === 'timeout' || err.code === 'network' || (err.status >= 502 && err.status <= 504);
-      if (!lostConnection) return { status: 'failed', session_id: sessionId, agent: agent.name, error: err.message, hint: err.hint || undefined, http_status: err.status || undefined };
+      // The platform turned background runs off: nothing was started, so the run is sent once the old way.
+      if (runKey && err.status === 400 && refusalCode(err) === 'background_runs_disabled') {
+        const { background, ...plain } = body;
+        try {
+          return shapeResponse(agent, await send(plain, null), sessionId, started);
+        } catch (plainErr) {
+          err = plainErr;
+          if (LOST(err)) return follow(api, agent, sessionId, started, { baseline, chosen });
+        }
+      }
+      if (!LOST(err)) return { status: 'failed', session_id: sessionId, agent: agent.name, error: err.message, hint: err.hint || undefined, http_status: err.status || undefined };
       // The connection ended, the run did not. Both endpoints create the
       // session with the id chosen here, so follow the run on the platform,
       // for at most as long as the platform itself would let it run.
-      let misses = 0;
-      let errors = 0;
-      let lastError = '';
-      const deadline = started + REQUEST_TIMEOUT_MS;
-      for (;;) {
-        await sleep(POLL_INTERVAL_MS);
-        try {
-          const state = await readFromPlatform(api, sessionId, started, { baseline });
-          errors = 0;
-          if (state.status === 'not_found') {
-            misses += 1;
-            if (misses >= 6) {
-              // A session id the caller chose may belong to another user; the platform then runs in a
-              // session of its own, which this id never shows. Only an id made here proves "never sent".
-              if (chosen) {
-                return { status: 'unknown', session_id: sessionId, agent: agent.name, note: 'No session with this id appeared on the platform. If the id belongs to another user, the run went to a new session: check list_sessions before sending the request again.' };
-              }
-              return { status: 'not_started', session_id: sessionId, note: 'The request never reached the platform. It is safe to send it again.' };
-            }
-            continue;
-          }
-          if (state.status !== 'running') return state;
-        } catch (pollError) {
-          errors += 1;
-          lastError = pollError.message;
-          if (errors >= 30) {
-            return { status: 'unknown', session_id: sessionId, agent: agent.name, error: lastError, note: 'The run could not be followed (the status endpoint kept failing). Check the session later with junis_run_status or list_sessions; do not send the request again.' };
-          }
-        }
-        if (Date.now() > deadline) {
-          return { status: 'unknown', session_id: sessionId, agent: agent.name, note: 'The run outlasted the platform limit while the connection was lost. Read the session messages.' };
-        }
-      }
+      return follow(api, agent, sessionId, started, { baseline, chosen, resend: runKey && !chosen ? () => send() : null });
     })
     .then((outcome) => {
       job.settled = true;
@@ -320,7 +385,7 @@ function stillRunning(sessionId, agent, started, extra = {}) {
   };
 }
 
-export async function startRun({ agent: target = 'orchestrator', message, session_id: sessionId, organization_id: organizationId, wait_seconds: waitSeconds = 45, confirm = false, max_llm_calls: maxLlmCalls, files, file_urls: fileUrls, signal }) {
+export async function startRun({ agent: target = 'orchestrator', message, session_id: sessionId, organization_id: organizationId, wait_seconds: waitSeconds = 45, confirm = false, max_llm_calls: maxLlmCalls, files, file_urls: fileUrls, max_cost_usd: maxCostUsd, session_metadata: sessionMetadata, contract, signal }) {
   const profile = profileForOrganization(organizationId);
   requireLogin(profile);
   if (!message || !String(message).trim()) throw new KitError('message is required', { code: 'usage' });
@@ -353,7 +418,15 @@ export async function startRun({ agent: target = 'orchestrator', message, sessio
     }
   }
   const id = sessionId || crypto.randomUUID();
-  const job = launch(api, agent, String(message), id, { baseline, chosen: Boolean(sessionId), maxLlmCalls: wholeNumber(maxLlmCalls), attachments });
+  if (maxCostUsd !== undefined && maxCostUsd !== null && !(Number.isFinite(Number(maxCostUsd)) && Number(maxCostUsd) > 0)) {
+    throw new KitError('max_cost_usd must be a positive number of USD (0.05-10000)', { code: 'usage' });
+  }
+  const options = {
+    max_cost_usd: maxCostUsd === undefined || maxCostUsd === null ? undefined : Number(maxCostUsd),
+    session_metadata: sessionMetadata,
+    contract,
+  };
+  const job = launch(api, agent, String(message), id, { baseline, chosen: Boolean(sessionId), maxLlmCalls: wholeNumber(maxLlmCalls), attachments, options });
   // Say what went with the message (names and sizes only): `files` is filled in by a model, so the caller should see what left this machine.
   const attached = attachedSummary(attachments);
   const told = (result) => (attached && result && typeof result === 'object' ? { ...result, attached } : result);
@@ -448,6 +521,8 @@ export async function commandRun({ positionals, flags }) {
     // --files a.pdf,b.csv (paths on this machine) and --file-urls https://…,https://… (already online)
     files: typeof flags.files === 'string' ? flags.files : undefined,
     file_urls: typeof flags.file_urls === 'string' ? flags.file_urls : undefined,
+    // --max-cost-usd 2.5 (2026-12-14): stop before the next model call once this many USD of credits are used
+    max_cost_usd: typeof flags.max_cost_usd === 'string' ? flags.max_cost_usd : undefined,
     // The command exits after printing, so the run must be on the platform.
     confirm: true,
   });

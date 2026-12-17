@@ -147,7 +147,7 @@ describe('reference files', () => {
     const notPlatformTools = new Set([
       'list_custom_apis', 'list_processes', 'list_device_mcp_tools', 'update_orchestrator', 'update_user_memory',
       'update_soul', 'update_identity', 'delete_thread', 'get_products', 'create_pull_request', 'link_mcp', 'link_composio', 'link_device',
-      'retry_after', 'add_objective',
+      'retry_after', 'retry_later', 'add_objective',
       // The orchestrator's own-schedule tools (2026-11-12): tools of agents inside Junis, not in the MCP catalogue.
       'list_my_schedules', 'create_my_schedule', 'update_my_schedule', 'delete_my_schedule',
       // Conversation notes (2026-11-20): an agent tool inside Junis, attached by an admin; not in the MCP catalogue.
@@ -207,6 +207,50 @@ describe('reference files', () => {
   });
 });
 
+// The recorded hosted catalogue is rewritten only by scripts/sync-tools-fixture.mjs from the hosted MCP server's
+// tools/list snapshot; the script records the fixture's SHA-256 next to it. A hand edit of the fixture fails here.
+describe('the recorded hosted catalogue comes from the sync script', () => {
+  const fixturePath = path.join(REPO, 'tests', 'fixtures', 'tools-list.prod.json');
+  const sourcePath = path.join(REPO, 'tests', 'fixtures', 'tools-list.source.json');
+
+  test('the fixture is the one the script wrote', () => {
+    const source = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
+    const bytes = fs.readFileSync(fixturePath);
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), source.fixture_sha256,
+      'tests/fixtures/tools-list.prod.json was changed by hand; rewrite it with `npm run fixture -- <snapshot path>`');
+    assert.equal(JSON.parse(bytes.toString('utf8')).result.tools.length, source.tool_count);
+    assert.match(source.source_sha256, /^[0-9a-f]{64}$/);
+  });
+
+  test('the script rebuilds the same bytes from a snapshot, and --check tells a different snapshot apart', async () => {
+    const { buildFromSnapshot } = await import('../scripts/sync-tools-fixture.mjs');
+    const tools = JSON.parse(fs.readFileSync(fixturePath, 'utf8')).result.tools;
+    const snapshot = Buffer.from(JSON.stringify({ snapshot: 1, tools }, null, 1));
+    const first = buildFromSnapshot(snapshot);
+    assert.equal(first.fixture, fs.readFileSync(fixturePath, 'utf8'), 'the written form is fixed: one line, snapshot order');
+    assert.equal(buildFromSnapshot(snapshot).source, first.source, 'same snapshot, same record');
+    assert.equal(first.fixture.endsWith('\n'), false);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'junis-fixture-'));
+    try {
+      const changed = path.join(dir, 'snapshot.json');
+      fs.writeFileSync(changed, JSON.stringify({ snapshot: 1, tools: tools.slice(1) }));
+      const run = (file) => {
+        try {
+          execFileSync(process.execPath, [path.join(REPO, 'scripts', 'sync-tools-fixture.mjs'), '--check', file], { stdio: 'pipe' });
+          return 0;
+        } catch (err) {
+          return err.status;
+        }
+      };
+      assert.equal(run(changed), 1, 'a snapshot with one tool fewer is a difference');
+      assert.throws(() => buildFromSnapshot(Buffer.from('{"tools": []}')), /no "tools"/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // Numbers the documents state about the kit and the hosted catalogue. Each is computed here from its source of
 // truth, so a refreshed catalogue fixture, a new kit tool or a new reference file fails this test until every
 // document says the new number. Write the number as digits in the exact phrases below: a spelled-out or rounded
@@ -224,9 +268,9 @@ describe('documents state the numbers their sources of truth give', () => {
     lazyKb: kb(lazyTools),
     references: references.length,
     // The hosted guide is not in this repository, so its size cannot be computed here. It was measured from the
-    // hosted server's source (the guide text, in characters, rounded to thousands) on 2026-11-29: 127,874.
+    // hosted server's source (the guide text, in characters, rounded to thousands) on 2026-12-15: 163,824 (final magic sync, 530 tools).
     // Measure it again whenever the catalogue fixture is refreshed; this constant keeps every document on one figure.
-    guideK: 128,
+    guideK: 164,
   };
   const DOCUMENTS = ['README.md', 'README.ko.md', 'AGENTS.md', 'GEMINI.md', 'SECURITY.md', 'docs/ARCHITECTURE.md', 'docs/METHODOLOGY.md', 'docs/CAPABILITIES.md'];
 
@@ -428,8 +472,10 @@ describe('repository hygiene', () => {
 describe('window.junis text and the space-builder bundle match the platform', () => {
   const WINDOW_JUNIS_TEXT_SHA256 = '6e0256e2e0a33b765b2d1818058b23c98202f28d2b6dc6fd568dbb7dd006197a';
   const BUNDLE_SHA256 = {
-    'SKILL.md': '022cc55c81f570fbe84e40105db2e4ca89022213bf18f625b86c964fbba70340',
+    'SKILL.md': '4a806803042d91d005d78b8a316bc0858f65aedde4c5e271402c9031382f7a16',
+    'references/3d-assets.md': '3c911a1d7a7ad5cff4a362e6142b06e69b15a90c6a76cce18f3630d906388ac0',
     'references/data-and-devices.md': 'a9ac8f803f1feef9d3e6ea4aa05af8fa35f02d77a0819ae6e7b8d70a6cdecb88',
+    'references/in-browser-sql.md': '8d6b3fe176859e043771a0b83c7f78dd2e09d63d1eb9c8e9d4b62bcfe8db29be',
     'references/window-junis.md': 'a6dab19406e57555f5f82fa69d51e834534414f990c7f58ed115d6152742c235',
     'skeletons/canvas2d-2.txt': '0efb3826936468447c19a7787230e71963bd00407a66d8f6cabcfb33b9019edb',
     'skeletons/three-2.txt': '1bd358a13c62557ebc48de5145bbfecc566710fd1551a3ce1e78eeb698c6d1a2',

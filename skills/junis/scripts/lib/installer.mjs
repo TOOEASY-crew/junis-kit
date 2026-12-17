@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { KIT_VERSION } from './config.mjs';
+import { kitBuild } from './build-id.mjs';
 import { KitError } from './http.mjs';
 import { SERVER_NAME, detectAgents, isKitEntry, mcpEntry, onPath } from './agents.mjs';
 import { backupFile, readConfig, sameValue, timestamp, writeConfig } from './jsonc.mjs';
@@ -463,6 +464,7 @@ export async function commandInstall({ flags }) {
   return {
     dry_run: dryRun,
     kit_version: KIT_VERSION,
+    build: kitBuild(),
     skill: canonical,
     agents: results,
     manual_steps: manual.map((result) => ({ agent: result.label, skill: result.skill.note, mcp: result.mcp.note, snippet: result.mcp.snippet })),

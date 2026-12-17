@@ -48,6 +48,14 @@ catalogue (an older server), call the path given next to it with `junis_api`.
    `skipped_ticks` counts beats skipped for lack of work. Amounts appear only for an owner's
    organization key with `usage:read`. Nothing in it is applied by itself:
    fix things with the usual tools after the user agrees.
+   Since 2026-12-13 each member may carry `context_footprint` (system,
+   tools and prefix tokens, tool count, `over_baseline` above 15,000 —
+   `estimated: true`, never an amount; also on `get_agent_effective_config`),
+   and the report adds `change_rollback` (attempts, rollbacks and their rate;
+   `rate: null` with `insufficient_sample` under 10 attempts — say there is
+   not enough data, not "no rollbacks") and `backlog_age`. With the highlight
+   `prefix_heavy`, cut the number of tools and the instruction length first;
+   the token figures are estimates.
 2. The exact request that went wrong, and the answer. If the user only
    describes it, find the session: `search_sessions(query)` finds the user's
    own sessions by words (also by tool or by schedule); `list_sessions` lists
@@ -186,6 +194,17 @@ field), what the same request returns now, and what you could not verify.
 If the change did not help, undo it before trying the next idea, so changes do
 not pile up.
 
+An organization can lock its success criteria (`get_grader_lock`; off unless
+it turns it on). While locked, a save that changes a schedule's `contract`,
+`required_tools` or target agent, or an agent's verifier, and deleting a
+schedule or agent that has such criteria, is refused with 403
+`grader_locked` unless the key is an owner's or admin's key with the opt-in
+scope `evals:manage` (the web app's owners and admins are not blocked). Saves
+that leave those criteria alone go through. Do not loosen a criterion to make
+a run pass; if the criterion itself is wrong, tell the user and let them
+change it in the web app. Unlocking (`set_grader_lock(false)`) also needs a
+key whose owner is an organization owner.
+
 ## After the change: the platform keeps measuring
 
 Tell the user in one sentence that the squad's next scheduled runs are
@@ -297,6 +316,22 @@ the orchestrator included:
   `junis_api POST /management/squad/rollback` with `{"apply_id": "…"}` for
   the preview, then the same with `"confirm": true`.
 
+### Organizations that change squads through drafts
+
+When `get_draft_first` says `enabled: true`, a direct edit of an agent
+(`update_agent`, `patch_agent_instruction`, sub-agents, MCP and Composio
+links, `apply_team_changes`) answers 409 `draft_required` with a
+`draft_document`. Do not retry the edit: `create_agent_draft(name,
+document=<draft_document>)`, show the user `plan_agent_draft` (and its `stale`
+list), and only an owner or admin publishes it (`publish_agent_draft`). A 409
+`draft_stale` means the agents changed since: show what changed, and
+`update_agent_draft(rebase=true)` only if the user agrees. A partial publish
+is undone with `squad_rollback` and its `result.receipt.apply_id`.
+`squad_apply` is not affected. With `two_person: true` (`set_draft_first`, only
+in organizations with two or more owners and admins — 409
+`second_approver_unavailable` otherwise) a draft needs a second owner or admin:
+publishing alone answers 409 `second_approver_required`.
+
 ## Keeping a regression set
 
 For a squad that people rely on, keep a short list of requests that must keep
@@ -349,6 +384,14 @@ structure before the models.
 | Remove tools an agent does not use (a new orchestrator starts with `sandbox`, media and `jev_*` tools) | Every tool is described on every call |
 | Remove `{current_time}` where the time is not needed | Prompt caching works |
 | Parallel instead of sequential for independent steps | Less waiting, same cost |
+| Hide old tool results inside agents used as tools: `set_org_settings({"agent_tool_observation_mask": true})` (or `{keep_last: 1-20, min_chars: 500-50000}`) | Shorter prompts when an agent tool calls tools 20+ times in one run |
+
+The tool-result mask is off by default and never applies to models whose name
+contains `claude`. Measure before and after (`usage_logs` with source
+`agent_tool`: input per call, model calls, total; the operator's
+`measure_agent_tool_obs_mask.py` is a paid measurement). If the number of
+calls goes up (the child repeats the same lookup), raise `keep_last` or turn
+it off with `set_org_settings({"agent_tool_observation_mask": null})`.
 
 Keep the expensive model where a wrong answer is costly: the final writer, the
 reviewer, the planner. Measure by cost per successful result, which includes
@@ -371,6 +414,29 @@ When the user asks "check my squad" without a specific fault:
 5. Report findings in three groups: broken now, likely to break, could be
    better. For each, name the agent, the evidence and the proposed change.
 6. Change nothing in an organization in use until the user agrees to the list.
+
+### Removing a member
+
+Removal itself is in the web app (Team › Members). Before it, `preview_member_removal(member_id)` counts what the person leaves:
+schedules (keep, turn off or hand over), organization keys (only unused ones can be revoked) and personal credentials here
+(deleted). Once removed, their open chats are refused within a minute. In a public organization their personal API key keeps
+working (by design). `sign_out_member_everywhere` ends their web sign-ins in every organization they belong to — ask first.
+
+### Exporting an organization
+
+`export_organization` writes the organization to one ZIP (settings, agents,
+members' emails, audit records; conversations only with
+`include_conversations=true`). Only an organization key with `org:export`
+created by the current owner can do it — a browser-login connection never
+can. Ask first; follow it with `get_organization_export`, then
+`get_organization_export_link` for a 15-minute link that you give only to the
+person who asked. Restoring into a new organization, in order: squads
+(`squad_plan` → `squad_apply`), skill uploads, actions import (drafts, a person
+approves), the knowledge map (`knowledge_map_replace_preview` → `_replace`),
+glossary, wiki, Soul, schedules (with the new agent ids). Not restorable:
+secrets and credentials, other members' personal memory, conversations
+(read-only copy), credits, the audit trail, and knowledge sources' text and
+graph (connect and read the sources again).
 
 ## What the agent actually runs with
 
@@ -413,3 +479,27 @@ For a rule across all agents, use `tool_policy` in `set_tool_safety`: a preset
 by default. A tool that asks does not run in scheduled runs, pipeline steps,
 agents called as tools or `/agents/{id}` API runs, so check the squad's
 schedules and pipelines before turning a preset on.
+
+An `allow` rule does not turn off a confirmation. To let a tool run without
+asking, put it on Always allow: `set_tool_safety(always_allow=[{"tool": …,
+"platform_id": …, "agents": […], "unattended": …}])` replaces the whole list
+(`[]` for none; `get_tool_safety` shows it and the tools that can be listed).
+`block` rules and sessions marked as sending data out still win over it. A
+tool that says it can delete or overwrite needs `"ack_destructive": true` and
+never runs unattended, and neither do device tools. When an MCP server changes
+a listed tool's definition the tool asks again (`stale: true`): save the list
+again. This loosens a safeguard, so ask the user first; 422 `detail.error`
+(`not_eligible`, `destructive_ack_required` …) is shown as it is.
+
+
+## Decisions, evidence, evaluations and safer rollouts (2026-12-14)
+
+- **Record the decision**: when an attempt in the change ledger has finished its observation, record keep / kill / extend (`POST /management/agents/<id>/change-ledger/<attempt_id>/decision`). The decision changes nothing — roll back with rollback — but the next edit will not walk the same path.
+- **Evidence and success**: a change note may carry `evidence: [{kind: test_output|screenshot|data|link, ref, summary}]` (at most 5; `ref` is a file id, a session id or an https link — never paste the content) and `success: {metric: failure_rate|contract_pass_rate|outcome:<name>, op: <=|>=, threshold 0-1, decide_by ≤90 days}`: the change becomes an experiment judged by that measure. Ledger rows and squad plans carry a `risk` badge (`low|medium|high`, `verifiable`, `reasons`) — show it; it decides nothing.
+- **Count contracts**: send the same `contract` with every run of a task and count `contract_unmet` over the week, not one run. An agent can carry a default contract (`update_agent(turn_contract={…})`, the same five keys; `{}` removes it): where the server turns it on, chat turns without their own `contract` are recorded against it — responses are unchanged and a request's `contract` wins.
+- **Evaluation sets** (organizations that turned evaluations on; opt-in scopes `evals:read` / `evals:manage`): cases with an input, what the answer must and must not contain, required and forbidden tools, the tool order, and fixed answers for read tools (write tools never run in an evaluation; holdout cases stay hidden). Running is two calls: the first answers 422 `eval_confirm_required` with an estimate and a `confirm_token`; send the same body with the token only after the user agreed to the amount. Run the same set before and after a change and compare. A skill's own `evals/` files become cases with `eval_import_skill_preview` (writes nothing, gives a `digest`) → `eval_import_skill` with that digest (409 `source_changed` = preview again). `set_eval_settings(run_after_publish={enabled, monthly_cap_usd})` runs the agent's set right after a draft is published, spending credits up to that monthly cap — ask the user first.
+- **Which failure to add first** (2026-12-16): `eval_failure_suggestions(group="problem")` (`GET /evals/failures/suggestions?group=problem`) groups similar failed conversations by problem, most frequent first (`count`, `last_at`, up to five `session_ids`, `ledger_attempts` = earlier change attempts on the same problem). Add one with `eval_failure_add(set_id, session_id)` from that group. An answer without `groups` comes from a platform that does not group yet — say so.
+- **Optimization loop**: an evaluation set with train, validation and holdout cases → estimate → the user agrees → start with the token → the result is a proposal (or a draft in drafts-first organizations) a person approves and applies on the web. Nothing is applied automatically; changing the set or the checker during a run makes that run invalid. `review_model` (a model of another family — 422 `review_model_same_family` otherwise) has the best candidates reviewed before a proposal; `set_agent_optimization(targets=["tool_agent"])` also allows agents attached as tools.
+- **Try it in the shadow first**: a shadow run lets a candidate change run next to the live agent on the same scheduled inputs (direct-target schedules only; write tools are not run; estimate → token). Then a canary (organizations that allow it) answers a share of real conversations (1-50 %, each person stays on one side, no extra runs). Report `wins/losses/ties`, `sign_test_p` or `failure_rate` and `p_value` as they are; `too_few` means no decision yet. Promotion is always a person applying the proposal.
+- **Lessons from conversations**: with run lessons on, the setting `conversation_signals` also learns from corrections people make in conversations (parts of the conversation go to the model that writes lessons; the same person and agent three times within 7 days; proposals only, marked "From conversations").
+- **Growth surfaces** (off by default): an admin turns them on (`PUT /management/growth-ui`); then what a person's turn saved (memory, soul, wiki, notes, schedules) is recorded, the web answer shows a receipt with undo, and the person's own API (`/me/growth/items`, `/used`, `/summary`, `/timeline`, `/weekly`) reads and undoes it. 409 `changed_since`, `already_undone`, `not_undoable` — do not retry.

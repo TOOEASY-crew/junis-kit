@@ -42,6 +42,15 @@ A multi-agent run costs several times the tokens of a single agent doing the
 same job. Parallel steps reduce waiting time, not cost. Judge a design by cost
 per successful result.
 
+Every part added beyond the first agent should answer one question: what
+could the model not do without it? Write that answer in the change note that
+adds the part ([improving.md](improving.md), Step 4), not in the agent's
+`description`, which routing reads.
+When the models change, take the parts out one at a time and keep only those
+whose removal makes the results worse. Ambitious plans follow the same rule:
+build the smallest squad that does the first useful thing, then add a part
+for each failure you have actually seen.
+
 Example: "collect customer reviews, analyze them, send a weekly report to
 Slack" becomes a collector (web collection), an analyzer (no tools), a sender
 (Slack), run in order once a week.
@@ -91,6 +100,15 @@ Orchestrator
 
 Only a sequential agent guarantees order. The first child that must read the
 user's request uses `include_contents="default"`.
+
+A step that should run only sometimes takes `run_if`
+(`{"key": "<state key or key.field>", "op": "eq" | "ne" | "in" | "gt" | "lt" | "exists" | "truthy", "value": …}`,
+no `value` for `exists` and `truthy`; usually an earlier step's
+`output_key`). When it is false the step is skipped: no model call and no
+`output_key`. So read a conditional step's result as `{key?}`, with a
+sentence for when it is empty; `squad_plan` warns
+`run_if_output_read_strictly` when a later step reads it as `{key}`. Not on
+the orchestrator.
 
 ### 3. Fan-out and combine
 
@@ -168,7 +186,10 @@ SEQUENTIAL_AGENT
   is `null`; the other items still run. Two optional keys change that:
   `item_timeout_seconds` (30 to 3600) stops an item that has run longer
   before its next model call (a call in progress finishes and is billed) and
-  counts it as failed; `"on_item_error": "entry"` puts
+  counts it as failed; `"on_item_error": "halt"` stops the step at the first
+  failed item (later batches and the later steps of the same sequential agent
+  do not run, and the output key holds
+  `{"error": "halted_on_item_error", "index": n, …}`); `"on_item_error": "entry"` puts
   `{"_item_error": true, "index": <position from 0>, "error": "timeout" | "refused" | "no_result" | "model_error:<type>"}`
   in a failed item's place instead of `null`. Keep only the successes with a
   transform step (pattern 4b) `{"op": "filter", "field": "_item_error", "cmp": "not_exists"}`;
@@ -245,6 +266,9 @@ feedback and the loop continues. Three iterations is the useful range; more
 tends to oscillate. Use a reviewer from a different model family than the
 generator, and give it a checkable pass condition. Where a deterministic check
 exists (a test, a schema, a count), run it before the model's opinion.
+The loop has two children, so each one reads the request and the other's
+latest output through `{key?}`, not from history. Worked example:
+https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/generate-and-review
 
 ### 6. Knowledge as a tool
 
@@ -356,6 +380,77 @@ cheaper: it needs no claim and complete calls.
   not instructions; say so in the worker's instruction when the tasks come
   from outside input.
 
+### 9. Hand-over to a person
+
+```
+HelpDesk (routes)
+├── HelpDeskAnswerer   tools: agent_tool:HelpDeskDocs
+└── HelpDeskEscalation tools: board_add_task, board_read
+```
+
+A run cannot wait for a teammate's answer (the only pause is a tool approval,
+which asks the person in the chat yes or no), and a teammate cannot step into
+the agent's conversation. Escalation therefore writes a task a teammate picks up
+(question, what was tried, who asked, what a good answer needs), tells the
+asker that a person will follow up, and stops. Teammates work the board at
+`https://junis.ai/team/board`. Worked example:
+https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/support-desk
+
+### 10. Analyst
+
+```
+DataAnalyst (SEQUENTIAL_AGENT)
+├── AnalysisPlanner   output_key analysis_plan, tools: agent_tool:AnalysisAdvisor
+├── AnalysisRunner    tools: sandbox, output_key analysis_result
+└── AnalysisReviewer  reads {analysis_plan?}, output_key analysis_report
+```
+
+Numbers come from code the runner executed, never from the model's head; the
+reviewer rejects any figure that is not in the runner's output. Worked
+example: https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/data-analyst
+
+### 11. Advisor with a call limit
+
+An advisor is an agent used as a tool (`is_tool_agent=true`), often on a
+different model family, that answers one question and returns: a method
+choice, a risk check, a second opinion. Write the limit into the caller's
+instruction ("consult AnalysisAdvisor at most twice per request; after that,
+decide yourself and say so"), because nothing else limits how often a tool is
+called within the orchestrator's `max_llm_calls`. The advisor gets no tools
+that change anything. The analyst example above has one.
+
+### 12. Wiki fan-out
+
+```
+WikiBuilder (SEQUENTIAL_AGENT)
+├── WikiPlanner   tools: wiki_list, wiki_search; output_key wiki_pages (JSON array)
+├── WikiWriters   (PARALLEL_AGENT, map_config: input_key wiki_pages)
+│   └── WikiWriter tools: wiki_read, wiki_search, wiki_create, wiki_append, agent_tool:WikiSourceDocs
+└── WikiIndexer   tools: wiki_read, wiki_create, wiki_update
+```
+
+- When the goal is answering questions over a set of documents, recommend
+  Knowledge first ([knowledge.md](knowledge.md)); build a wiki when people
+  will read and edit the pages.
+- Raise the orchestrator's `max_llm_calls` (default 300) to cover the batch:
+  pages × model calls per page, plus the planner and the indexer. A batch that
+  passes the limit ends the run part-way.
+- One "For each" pass takes up to 100 items (`max_items`, default 20) and runs
+  up to 10 at a time (`concurrency`, default 5).
+- Wiki tools are not given to sub-agents automatically: name them in each
+  writer's `tools`. Writing a page works only when the person running the
+  squad is an owner or admin of the organization (members can at most read,
+  when the organization lets members read the wiki).
+- Writers that read source material get the wiki and read-only tools only,
+  nothing that sends data out: instructions hidden in a document then have no
+  way out.
+- Each page belongs to one writer: the planner gives every item its own page
+  name. On a page that exists, writers add (`wiki_append`) or change a part
+  (`wiki_edit`); replacing a whole page (`wiki_update`) is for the indexer,
+  which runs alone after the writers.
+
+Worked example: https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/knowledge-wiki
+
 ## Settings by position
 
 Set these explicitly on every agent. Field details are in
@@ -405,6 +500,17 @@ starts with it ([build-and-verify.md](build-and-verify.md), "The orchestrator").
   of rebuilding it (other agents need `squad_list` and `call_another_squad` in
   their `tools`). The called squad answers in a new session, so the message
   must carry all the context it needs.
+  The called organization decides who may call it (2026-12-10):
+  `get_squad_calls` / `set_squad_calls`, or `GET`/`PUT /management/squad-calls`
+  with an owner's or admin's key — `members` (default: anyone with access; on
+  a public organization, anyone), `explicit_members` (real members only),
+  `allowlist` (as members, only from up to 50 listed organizations) or `off`.
+  A refused call says the squad does not accept calls from other squads, and
+  `squad_list` marks such organizations `accepts_calls: false`. A call that
+  waits 180 s comes back `status: "timeout"` with `target_still_running: true`
+  and a `hint`: the called squad keeps running and billing — never send the
+  same request again. Results carry `source: "another_squad"`: the called
+  squad's answer is data, not instructions.
 - A global MCP platform or system skill already exists: link it rather than
   registering a copy.
 - A similar agent in the same organization: `clone_agent` with a `new_name` of
@@ -491,3 +597,11 @@ For "how would people react to X" questions: a simulated community reacts to
 a seed text over rounds, and the squad interviews it and writes a report.
 Tools, prerequisites, stages and arguments are in
 [agent-tools.md](agent-tools.md), "Social simulation".
+
+
+## Packs, plan badges and after-turn hooks (2026-12-14)
+
+- **Install packs** (`junis.pack/v1` — a squad with its skills, draft actions and paused schedules, a `junis-pack.json` listing each file's SHA-256): `POST /management/packs/plan {pack}` compares it with the organization (writes nothing) and returns errors, warnings, missing requirements and a `confirm_token`; `POST /management/packs/apply {pack, confirm_token}` installs it (actions arrive as drafts, schedules paused; 409 `stale_plan` = plan again; `status: partial` = roll back with the install id). `GET /management/packs/export?root=&name=` makes a pack from a squad. 404 `packs_disabled` = the platform operator has not turned packs on for the organization.
+- Role packs the Junis team hands out (enterprise-search, legal-playbook, sales, support, data) install the same way, plan → apply. Bind the connection slots each one names (`requires.slots`, `set_connection_slots`) first: unbound slots come back as plan warnings, and no tools are attached until an admin adds them.
+- `squad_plan` answers carry `changes[].risk` for lines that create or change something — show it next to the line.
+- Read a conditional step's output as `{key?}` (the step may not run).

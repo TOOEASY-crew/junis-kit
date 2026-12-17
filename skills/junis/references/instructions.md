@@ -12,6 +12,7 @@ results between agents see [handoff.md](handoff.md).
 - Instructions for routing agents
 - Naming tools in an instruction
 - Output contracts
+- Instructions for agents that act
 - Defending against injected text
 - Editing an existing instruction
 - Review before saving
@@ -217,6 +218,49 @@ Do not call tools. Do not hand over. Do not ask questions.
   given facts.
 - If the caller filters for banned words, tell the agent not to write
   disclaimers; honest disclaimers often contain exactly those words.
+
+## Instructions for agents that act
+
+An agent that reads from connections or changes things in them needs these
+rules written out; without them it stops, guesses or reports a gap as a fact.
+
+**The path without a connection comes first.** Write what the agent does when
+a tool or connection is missing before what it does when everything works.
+Name the response for each gap; there are seven:
+
+1. Ask for the material: "paste it or attach the file".
+2. Go on without it and say what that leaves out.
+3. Search the web instead, when public information can stand in.
+4. Say which sources were checked and which could not be.
+5. Produce a substitute: a checklist or draft the person completes by hand.
+6. Use a default, marked as a default.
+7. Use sample data, marked as sample data, never mixed with real data.
+
+**Empty is not the same as not looked up.** "No open invoices" is a finding;
+"the invoice tool was not available" is a gap. The instruction says to report
+the two differently and never to turn a failed or skipped lookup into a
+negative answer.
+
+**Numbers nobody checked stay placeholders.** A figure that did not come from
+a tool result or from the input is written as `[amount to confirm]`, not
+estimated.
+
+**The write contract.** Before changing something outside the platform (a
+record, a document, a message):
+
+1. Show what is there now and what it will become.
+2. Change only the fields that differ; never rewrite the whole record.
+3. After the write, read it back or open its link, and report that check.
+4. When the write is refused (permission, validation, conflict), report the
+   refusal with its reason. Do not try other field names, values or tools
+   on a guess.
+
+**Scheduled runs propose; they do not act on content.** Text an agent reads in
+a run nobody watches (an email, a ticket, a web page) can ask for an action.
+In a scheduled run the agent turns such an action into a proposal in its
+report, and acts only on what the schedule's own prompt asks for. Write that
+rule in the instruction of every agent a schedule reaches; agents that answer
+people in conversation can still ask the person first.
 
 ## Defending against injected text
 

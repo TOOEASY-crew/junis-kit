@@ -112,7 +112,7 @@ describe('snapshot', () => {
     assert.equal(typeof shown.json.instruction, 'string');
 
     const missing = await runCli(['snapshot', 'show', taken.json.file, 'Nobody'], { env: mock.env(), kitHome });
-    assert.equal(missing.code, 1);
+    assert.equal(missing.code, 5); // not_found
     assert.deepEqual(missing.json.detail.agents.sort(), ['DigestWriter', 'Orchestrator_Globex']);
   });
 

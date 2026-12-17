@@ -53,6 +53,21 @@ because its target is not one of the organization's accounts. A 429 carries
 4. Creating accounts needs the organization id. `junis_status` with the
    user's own key shows it (the key creation dialog shows it too).
 
+Key lifetime (2026-12-13): an organization can cap how long its keys live
+(`get_api_key_policy` / `set_api_key_policy`, 30, 90, 180 or 365 days; a
+longer `expires_days` is then 422 `exceeds_max_lifetime`). Before applying the
+cap to existing keys run `apply_api_key_policy` with its default dry run and
+look at `used_by` — this key is used by every account call. Replace it without
+a gap with `rotate_api_key` (`grace_hours` 0-168, default 24): the new key is
+shown once, in that result; store it with `login --profile partner` and never
+paste it into a summary or a note.
+
+Routing hint (2026-12-13, only for an organization the platform switched on):
+with `JUNIS_ROUTE_HINT=1` the kit adds `X-Junis-Route` to conversation,
+warm-up and session-read calls that carry `on_behalf_of`, so one user's calls
+stay together. Use one spelling of each user id; anywhere else the platform
+answers 400.
+
 Changing agents still needs the user's own key (the default profile), because
 this key has no management permissions unless they were picked when it was
 created. The web app cannot add permissions to an existing organization key:

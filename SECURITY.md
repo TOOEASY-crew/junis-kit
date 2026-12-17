@@ -25,7 +25,7 @@ Fixes land on `main` and in the next release tag.
 
 | Version | Supported |
 | --- | --- |
-| The latest release tag (`v0.1.0`) | Yes |
+| The latest release tag (`v0.2.0`) | Yes |
 | `main` | Yes. Every commit on `main` reaches plugin users. For a fixed version, install with `install.sh` and a tag (`JUNIS_KIT_REF`). |
 | Older tags | No: move to the latest tag |
 
@@ -36,7 +36,7 @@ folder is created with mode 0700.
 
 | Path | Contents | Secret |
 | --- | --- | --- |
-| `credentials.json` (mode 0600 on macOS and Linux; on Windows the file takes the folder's permissions, and `doctor` does not check them) | Which profile is in use, and for each profile: the Junis API key; the default organization's id, name and slug; the environment and the API, MCP and web addresses it uses; when it was saved | **Yes** |
+| `credentials.json` (mode 0600 on macOS and Linux; on Windows the file takes the folder's permissions, and `doctor` does not check them) | Which profile is in use, and for each profile: the Junis API key (with `login --browser --short-lived`, also its one-time refresh token and when the key and the token end); the default organization's id, name and slug; the environment and the API, MCP and web addresses it uses; when it was saved | **Yes** |
 | `pending-login.json`, `pending-login.<profile>.json` (mode 0600, one per profile) | While a browser approval is waiting: the request code, the one-time verifier the kit uses to collect the key, the approval link, and the profile and server the request is for. If an approved key arrived but could not be checked, the file also holds that key until it is stored, `login --browser --restart` discards it, or you log out of that profile or run `uninstall --purge`. Otherwise the file is removed when the request is declined, you log out of that profile or run `uninstall --purge`, or five minutes after the approval window ends; once the key is stored, only a marker without secrets stays until then. | **Yes** while it holds a received key; otherwise short-lived |
 | `snapshots/<organization>/*.json` (mode 0600) | Organization snapshots you asked for: agents with their instructions, schedules, MCP platform settings as the platform lists them, skills, document stores, personality text | Treat as sensitive |
 | `skills/junis/`, `src/`, `dist/junis-skill.zip`, `install.json` | The installed skill, the downloaded kit, the Claude Desktop archive, and a record of the last install | No |
@@ -71,6 +71,17 @@ file.
   connect again without the override.
 - The key is sent only in request headers. Requests that carry it never
   follow redirects, and `junis_api` paths cannot leave the External API root.
+- Each request also says who is calling, for the platform's records (it is
+  not used to decide access, billing or limits): the name and version of the
+  agent hosting the kit as that agent reports them (for example
+  `claude-code` and its version), or `junis-kit` from the command line; the
+  kit's version with a 12-character fingerprint of its installed scripts
+  (`junis-kit/0.2.0+3fa9c1d2e4b7`, also the `User-Agent`); the tool or
+  command being run (`list_agents`, `cli:api`); and one random id per tool
+  call. Headers `X-Junis-Client-Name`, `X-Junis-Client-Version`,
+  `X-Junis-Via`, `X-Junis-Tool`, `X-Request-ID`. Never a message, a file, a
+  path or anything that identifies you. `JUNIS_KIT_CLIENT_ORIGIN=0` turns
+  them off (the `User-Agent` is then `junis-kit/<version>` as before).
 - The key is never written to an agent's configuration. `junis_status` and
   `junis_connect` return a masked form only (the prefix, four characters and
   the length), so the key does not enter the conversation unless you paste it
@@ -134,6 +145,12 @@ Code continues with its normal permission flow, that is, the hook fails open.
    removes the kit from your agents.
 3. If the key was pasted into a chat, committed or otherwise exposed, revoke it
    first. Removing the local file does not revoke a key.
+4. A short-lived key (`login --browser --short-lived`, marked "Short-lived ·
+   auto-renewing" on the API keys page) renews itself: use "Revoke login" there,
+   which stops every key renewed from that login and its refresh token. `logout`
+   on the machine does the same before removing the file. A refresh token used
+   twice (a copy of the file used elsewhere) makes the platform revoke the
+   whole login.
 
 To connect again, ask the agent to check the Junis connection.
 

@@ -98,6 +98,13 @@ The board tools are never attached automatically.
   a worker. With review required on the board
   (`squad_board_save(require_review=true)`), a completed task counts as done
   only after a different agent or a person passes it.
+- Tasks that must happen in order take `blocked_by`: the numbers of tasks on
+  the same board that must be done first (`board_add_task`,
+  `squad_board_add_task`; change it with `squad_board_update_task`, `[]` for
+  none). Until then the task shows `waiting_on` and no worker gets it. A task
+  with `blocked_needs_attention` waits for a task that failed or was
+  cancelled: it will never free itself, so tell the user instead of waiting
+  (they change `blocked_by` or close that task).
 - You and the user read the same record: `squad_board_get`, or
   `https://junis.ai/team/board`.
 - The board tools work only in runs of the organization's members. A widget
@@ -150,6 +157,34 @@ And these rules:
 | Marks tasks done without testing | Acceptance steps must be executed and pass |
 | Leaves broken or undocumented state | Clean state rule; verify earlier work at the start |
 | Loses time finding out how to run things | Setup script |
+| Grades its own work generously | A separate reviewer, below |
+
+### A reviewer that is not the worker
+
+A worker that checks its own task tends to pass it. Put the judgement in a
+different agent:
+
+- Turn review on for the board (`squad_board_save(require_review=true)`): a
+  completed task waits in review until another agent or a person passes it
+  with `board_review_task`. The platform refuses a review by the agent that
+  completed the task.
+- The reviewer has `board_read`, `board_review_task`, `board_add_task` and
+  `board_post_note`, plus whatever it needs to run the acceptance steps itself
+  (the sandbox, read access to the repository), and no tool that changes the
+  work. It runs the steps; it does not read the worker's claim that they
+  passed. A failed review sends the task back to open with the notes.
+- Give the reviewer its own schedule with the precondition `board_has_work`
+  and `work: "active"`, so it runs only when something waits.
+- Recheck at random: in each review run, besides the tasks waiting, pick one
+  task already done (`board_read` lists them) and run its acceptance steps
+  again. A done task cannot be sent back by an agent, so when it fails now
+  the reviewer adds a new task ("Fix: task 12 no longer passes step 3") with
+  what broke; that catches work a later task undid. A person can also reopen
+  the old task on the board page.
+- A model from another family than the worker's judges more independently.
+
+Worked example with planner, worker and reviewer:
+https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/long-running-builder
 
 ## Schedules for the worker
 
@@ -191,3 +226,8 @@ and the link to `https://junis.ai/usage`.
 
 When the user asks how it is going, read the record, not your memory of it:
 the progress notes, the task list counts, the most recent sessions.
+
+
+## Hear about the end instead of polling (2026-12-14)
+
+An admin sets a run webhook (`PUT /management/run-webhook {url, secret_name, events?, sources?}` — the secret is an Org Key name). The platform sends signed events (Standard Webhooks: verify `webhook-signature` over `webhook-id.webhook-timestamp.body`, drop repeats by `webhook-id`): `run.completed`, `run.failed`, `run.stopped`, `run.awaiting_confirmation`, for background runs and schedules. The body holds no answer text — read it with `GET /sessions/<id>/messages`. `run.id` is listed under `/sessions/<id>/runs` only in organizations with the run journal. At most 1,000 events an hour per organization; past that one `run.events_dropped`. `GET /management/run-webhook` shows `platform_enabled: false` when this platform stores the setting but sends nothing. Late or missing channel and Slack replies: `GET /management/deliveries` (no bodies, no addresses).

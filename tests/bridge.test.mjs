@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { runCli, startBridge as launchBridge, tempDir } from './helpers/harness.mjs';
 import { ORG_A, USER_KEY, startMockJunis } from './helpers/mock-junis.mjs';
+import { KIT_VERSION } from '../skills/junis/scripts/lib/config.mjs';
 
 const MODERN = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
 
@@ -132,7 +133,10 @@ describe('tool exposure', () => {
     // descriptions, about 230 characters). The headroom stays at about 10 characters for the same reason.
     // Raised from 9,830 when junis_wiki learned to list page keys (`list` action and its `search` argument, about 150
     // characters). Same headroom.
-    assert.ok(JSON.stringify(list.result.tools).length < 9985, 'lazy mode exists to keep tool schemas out of context');
+    // Raised from 9,985 on 2026-12-14 (final platform sync): junis_run's run options (max_cost_usd, session_metadata, contract),
+    // junis_lint_instruction's `server` and five junis_wiki actions (lock, unlock, runs, undo_run, redact) — one-line
+    // descriptions, about 735 characters. Same headroom.
+    assert.ok(JSON.stringify(list.result.tools).length < 10720, 'lazy mode exists to keep tool schemas out of context');
     for (const name of ['junis_status', 'junis_find_tools', 'junis_describe_tool', 'junis_call_tool', 'junis_run', 'junis_run_status']) {
       assert.ok(list.result.tools.some((tool) => tool.name === name), `${name} is listed`);
     }
@@ -323,5 +327,70 @@ describe('after login', () => {
     assert.equal(b.data.models.length, 2);
     assert.equal(c.data.ok, true);
     await bridge.close();
+  });
+});
+
+// The caller identity the kit sends with every platform request (lib/origin.mjs). Record-only on the platform.
+describe('caller identity headers', () => {
+  const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const KIT_SELF = new RegExp(`^junis-kit/${KIT_VERSION.replace(/\./g, "\\.")}\\+[0-9a-f]{12}$`);
+  const since = () => mock.state.origins.length;
+  const seenSince = (start, predicate) => mock.state.origins.slice(start).filter(predicate);
+
+  test('a host that opens with initialize is named on the hosted server and on the External API', async () => {
+    const bridge = startBridge({ env: mock.env(), kitHome: await loggedInHome() });
+    await bridge.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.0' } });
+    const start = since();
+    const mcp = await bridge.callTool('list_agents', { organization_id: ORG_A });
+    assert.equal(mcp.isError, false, JSON.stringify(mcp.data));
+    const api = await bridge.callTool('junis_api', { method: 'GET', path: '/agents' });
+    assert.equal(api.isError, false, JSON.stringify(api.data));
+    const toMcp = seenSince(start, (seen) => seen.path === '/mcp' && seen.tool === 'list_agents');
+    const toApi = seenSince(start, (seen) => seen.path.endsWith('/agents') && seen.tool === 'junis_api');
+    assert.ok(toMcp.length && toApi.length, JSON.stringify(mock.state.origins.slice(start)));
+    for (const seen of [...toMcp, ...toApi]) {
+      assert.equal(seen.name, 'claude-code');
+      assert.equal(seen.version, '2.1.0');
+      assert.match(seen.via, KIT_SELF);
+      assert.match(seen.requestId, UUID_SHAPE);
+      assert.match(seen.userAgent, KIT_SELF);
+    }
+    assert.notEqual(toMcp[0].requestId, toApi[0].requestId, 'two tool calls, two request ids');
+  });
+
+  test('a 2026-07-28 host is named from the clientInfo in _meta', async () => {
+    const bridge = startBridge({ env: mock.env(), kitHome: await loggedInHome() });
+    const start = since();
+    const meta = { ...MODERN, 'io.modelcontextprotocol/clientInfo': { name: 'codex', version: '0.9' } };
+    const result = await bridge.callTool('list_agents', { organization_id: ORG_A }, meta);
+    assert.equal(result.isError, false);
+    const seen = seenSince(start, (entry) => entry.tool === 'list_agents');
+    assert.ok(seen.length);
+    assert.equal(seen[0].name, 'codex');
+    assert.equal(seen[0].version, '0.9');
+    assert.match(seen[0].via, KIT_SELF);
+  });
+
+  test('the command line names the kit and the command, without a via hop', async () => {
+    const kitHome = await loggedInHome();
+    const start = since();
+    const result = await runCli(['api', 'GET', '/agents'], { env: mock.env(), kitHome });
+    assert.equal(result.code, 0, result.stdout);
+    const seen = seenSince(start, (entry) => entry.path.endsWith('/agents'));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].name, 'junis-kit');
+    assert.match(`junis-kit/${seen[0].version}`, KIT_SELF);
+    assert.equal(seen[0].via, undefined);
+    assert.equal(seen[0].tool, 'cli:api');
+    assert.match(seen[0].requestId, UUID_SHAPE);
+  });
+
+  test('JUNIS_KIT_CLIENT_ORIGIN=0 sends what the kit sent before', async () => {
+    const kitHome = await loggedInHome();
+    const start = since();
+    const result = await runCli(['api', 'GET', '/agents'], { env: mock.env({ JUNIS_KIT_CLIENT_ORIGIN: '0' }), kitHome });
+    assert.equal(result.code, 0, result.stdout);
+    const [seen] = seenSince(start, (entry) => entry.path.endsWith('/agents'));
+    assert.deepEqual(seen, { path: seen.path, name: undefined, version: undefined, via: undefined, tool: undefined, requestId: undefined, userAgent: `junis-kit/${KIT_VERSION}` });
   });
 });

@@ -6,9 +6,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { KitError } from './http.mjs';
+import { KitError, httpRequest, parseJsonSafe } from './http.mjs';
+import { kitBuild } from './build-id.mjs';
 
-export const KIT_VERSION = '0.1.0';
+export const KIT_VERSION = '0.2.0';
+
+// The version the kit reports to the platform: the release plus the fingerprint of the installed scripts
+// (semver build metadata), because every commit on main reaches users under the same release string.
+export function kitClientVersion() {
+  return `${KIT_VERSION}+${kitBuild()}`;
+}
 
 export const ENVIRONMENTS = {
   prod: {
@@ -178,6 +185,8 @@ export function resolveProfile(overrides = {}) {
     organization_name: saved.organization_name || '',
     organization_slug: saved.organization_slug || '',
     saved_at: saved.saved_at || '',
+    // A short-lived key (login --browser --short-lived) renews itself shortly before this time (freshKeyFor).
+    ...(saved.refresh_token && !overrides.api_key && !process.env.JUNIS_API_KEY ? { key_expires_at: saved.key_expires_at || '' } : {}),
   };
 }
 
@@ -194,7 +203,12 @@ export function resolveStoredProfile(name) {
     });
   }
   const profile = resolveProfile({ profile: name, api_key: saved.api_key });
-  return { ...profile, key_source: 'file', organization_id: saved.organization_id || '' };
+  return {
+    ...profile,
+    key_source: 'file',
+    organization_id: saved.organization_id || '',
+    ...(saved.refresh_token ? { key_expires_at: saved.key_expires_at || '' } : {}),
+  };
 }
 
 // Read-modify-write of the store under a lock file, so two logins finishing at
@@ -254,6 +268,197 @@ function saveProfileUnlocked(name, fields, { makeCurrent }) {
   if (makeCurrent || store.current === name || !store.profiles[store.current]?.api_key) store.current = name;
   saveStore(store);
   return next;
+}
+
+// Whether a rejected stored key may be read again from the file once (JUNIS_KIT_AUTH_REREAD=0 turns it off). Only a
+// key that came from the file: a key from the environment or a flag is the caller's, and a candidate being checked
+// by `connect` is not stored yet.
+export function mayRereadKey(profile, env = process.env) {
+  if (String(env.JUNIS_KIT_AUTH_REREAD ?? '').trim() === '0') return false;
+  return profile?.key_source === 'file' && typeof profile.name === 'string' && profile.name !== '';
+}
+
+// ── Short-lived keys (login --browser --short-lived) ─────────────────────────────────────────────
+// The platform hands out a 24-hour key with a one-time refresh token. Shortly before the key ends — or when the
+// platform rejects it — freshKeyFor trades the refresh token for a new key and a new refresh token, under a lock
+// file of its own, so two processes on one machine (a CLI and the bridge) never spend the same refresh token
+// (the platform would read the second spend as theft and revoke the whole login). The new pair is written
+// through the same temp-file + rename as a login. A key that has no refresh token is never touched.
+export const REFRESH_AHEAD_MS = 5 * 60_000;
+
+// https://api.junis.ai/api/external → https://api.junis.ai/api/public/api-keys/refresh
+export function refreshUrl(apiBase, suffix = '') {
+  const url = new URL(apiBase);
+  url.pathname = url.pathname.replace(/\/external\/?$/, `/public/api-keys/refresh${suffix}`);
+  return url.toString();
+}
+
+export function refreshDue(profile, now = Date.now()) {
+  const at = Date.parse(profile?.key_expires_at || '');
+  return Number.isFinite(at) && at - now <= REFRESH_AHEAD_MS;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// One refresh at a time on this machine. The lock is held for at most two HTTP requests (≤ 17 s); a lock older than
+// 45 seconds was left by a process that died.
+async function withRefreshLock(fn) {
+  const lock = `${credentialsPath()}.refresh.lock`;
+  try {
+    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) return fn();
+    throw err;
+  }
+  const deadline = Date.now() + 40_000;
+  let held = false;
+  while (!held) {
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx', 0o600));
+      held = true;
+    } catch (err) {
+      if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) return fn();
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 45_000) {
+          const aside = `${lock}.${process.pid}.${Date.now()}.stale`;
+          fs.renameSync(lock, aside);
+          fs.rmSync(aside, { force: true });
+        }
+      } catch {
+        // gone already, or another process moved it first
+      }
+      if (Date.now() > deadline) {
+        throw new KitError('Another process is renewing the Junis key and did not finish', {
+          code: 'refresh_busy',
+          hint: 'Try the command again in a minute.',
+        });
+      }
+      await sleepMs(50);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
+function adopt(profile, saved) {
+  if (saved.key_expires_at) profile.key_expires_at = saved.key_expires_at;
+  else delete profile.key_expires_at;
+}
+
+const RELOGIN_HINT = 'The short-lived key can no longer renew itself. The user logs in again from a terminal: login --browser --short-lived (the junis_connect tool with method "browser" signs in with an ordinary long-lived key instead).';
+
+// The key to use instead of `currentKey` for this profile, or '' to keep it. A long-running command holds the key it
+// started with; the stored key may have been replaced meanwhile (a login in another window, another process's refresh).
+// With `host` ({ field: 'api_base' | 'mcp_url', url }) only a key stored for that same address: a login in another
+// window may have saved the new key for another host under the same name, and that key never goes to this one. Only a key from the credential file
+// with a refresh token stored next to it ever refreshes; with `host` ({ field, url }) only a key stored for that
+// same address. A newer key already in the file (another process renewed it, or a login) is used as it is.
+// force: the platform has just rejected currentKey — renew now instead of waiting for the expiry window.
+export async function freshKeyFor(profile, host, currentKey, { force = false, now = Date.now } = {}) {
+  if (!mayRereadKey(profile)) return '';
+  if (!force && !refreshDue(profile, now())) return '';
+  const pick = () => {
+    const store = loadStore();
+    const saved = Object.hasOwn(store.profiles, profile.name) ? store.profiles[profile.name] : null;
+    if (!saved?.api_key || (host && saved[host.field] !== host.url)) return null;
+    return saved;
+  };
+  const ready = (saved) => {
+    if (!saved) return '';
+    if (saved.api_key !== currentKey) {
+      adopt(profile, saved);
+      return saved.api_key;
+    }
+    return null; // the same key: renewing is up to the caller
+  };
+  let saved = pick();
+  const found = ready(saved);
+  if (found !== null) return found;
+  if (!saved.refresh_token || saved.api_base !== profile.api_base) return '';
+  return withRefreshLock(async () => {
+    saved = pick();
+    const again = ready(saved);
+    if (again !== null) return again;
+    if (!saved.refresh_token || saved.api_base !== profile.api_base) return '';
+    const expired = !(Date.parse(saved.key_expires_at || '') > now());
+    const send = () => httpRequest('POST', refreshUrl(profile.api_base), {
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ refresh_token: saved.refresh_token }),
+      // Shorter than the platform's 10-second grace: a lost answer is asked for again while the copy still exists
+      // (a slow first attempt is harmless — the second waits on the platform and gets the same pair).
+      timeoutMs: 8_000,
+    });
+    let response;
+    try {
+      response = await send();
+    } catch {
+      // The platform may have renewed already and only the answer was lost (timeout, dropped connection). The spent
+      // token gets the same new pair for a few seconds only; after that the platform reads it as theft and revokes the
+      // whole login. So ask again at once, still under the lock.
+      try {
+        await sleepMs(250);
+        response = await send();
+      } catch (err) {
+        if (force || expired) throw err;
+        return ''; // the key still works: try again on the next request
+      }
+    }
+    const data = parseJsonSafe(response.text);
+    if (response.status === 200 && typeof data?.api_key === 'string' && typeof data?.refresh_token === 'string') {
+      const next = saveProfile(profile.name, {
+        api_key: data.api_key,
+        refresh_token: data.refresh_token,
+        key_expires_at: data.expires_at || undefined,
+        refresh_expires_at: data.refresh_expires_at || undefined,
+      });
+      adopt(profile, next);
+      return data.api_key;
+    }
+    if (response.status === 401) {
+      // The refresh token is spent, expired or revoked: drop it so no later command spends a request on it.
+      saveProfile(profile.name, { refresh_token: undefined, refresh_expires_at: undefined });
+      throw new KitError('The platform refused to renew the short-lived key', { code: 'refresh_rejected', status: 401, hint: RELOGIN_HINT });
+    }
+    if (response.status === 404) {
+      // A platform without short-lived keys (turned off): the key works until it ends, then a new login is needed.
+      if (force || expired) {
+        throw new KitError('This platform no longer renews short-lived keys', { code: 'refresh_unavailable', status: 401, hint: RELOGIN_HINT });
+      }
+      return '';
+    }
+    if (force || expired) {
+      throw new KitError(`The short-lived key could not be renewed (HTTP ${response.status})`, {
+        code: 'refresh_failed',
+        status: response.status,
+        hint: 'Try the command again in a minute. If it keeps failing, log in again: login --browser --short-lived.',
+      });
+    }
+    return '';
+  });
+}
+
+// logout: the refresh token is revoked on the platform first (best effort), so a copy of the credential file
+// left somewhere cannot renew itself. true when the platform confirmed, false otherwise or when there is none.
+export async function revokeRefreshToken(name) {
+  const store = loadStore();
+  const saved = Object.hasOwn(store.profiles, name) ? store.profiles[name] : null;
+  if (!saved?.refresh_token || !saved.api_base) return false;
+  try {
+    const response = await httpRequest('POST', refreshUrl(assertAllowedHost(assertSecureUrl(normalizeUrl(saved.api_base), 'JUNIS_API_BASE'), 'JUNIS_API_BASE'), '/revoke'), {
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ refresh_token: saved.refresh_token }),
+      timeoutMs: 10_000,
+    });
+    return response.status === 200;
+  } catch {
+    return false;
+  }
 }
 
 export function deleteProfile(name) {

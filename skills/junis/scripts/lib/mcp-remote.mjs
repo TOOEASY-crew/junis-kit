@@ -2,9 +2,11 @@
 //
 // The tool catalogue is always read from the server, never hard-coded, so a
 // tool added on the platform is usable from the kit without a kit release.
-import { KIT_VERSION } from './config.mjs';
+import { freshKeyFor } from './config.mjs';
 import { isDestructiveTool } from './destructive.mjs';
+import { classifyToolError } from './errors.mjs';
 import { KitError, httpRequest, parseJsonSafe, parseSseMessages } from './http.mjs';
+import { clientInfo, originHeaders, userAgent } from './origin.mjs';
 
 // MCP 2026-07-28 (stateless): no initialize; every request names its method (Mcp-Method), the tool for tools/call (Mcp-Name) and carries
 // the protocol version, client capabilities and client info in params._meta. Servers that predate it answer an unsupported-version error
@@ -44,10 +46,14 @@ export function headerValue(value) {
 }
 
 export class RemoteMcp {
-  constructor({ url, apiKey = '', organizationId = '' }) {
+  // profile (optional): see ExternalApi. A key rejected by the server (HTTP 401, or a tool result the platform
+  // refused for the key) is read once more from the file; with another key stored there now, a read (any method
+  // but tools/call, a list_/get_ tool, or a call marked retryOnAuth) is sent once more with it.
+  constructor({ url, apiKey = '', organizationId = '', profile = null }) {
     this.url = url;
     this.apiKey = apiKey;
     this.organizationId = organizationId;
+    this.profile = profile;
     this.sessionId = '';
     this.nextId = 1;
     this.protocol = protocolByUrl.get(url) || 'modern';
@@ -57,12 +63,20 @@ export class RemoteMcp {
     return this.protocol === 'modern' ? MODERN_PROTOCOL_VERSION : PROTOCOL_VERSION;
   }
 
+  // The newer stored key when the rejected one was replaced in the file, else ''. A short-lived key
+  // (login --browser --short-lived) with nothing newer in the file is renewed with its refresh token.
+  replacedKey() {
+    return freshKeyFor(this.profile, { field: 'mcp_url', url: this.url }, this.apiKey, { force: true });
+  }
+
   headers(method = '', params = {}) {
+    // Who is calling (origin.mjs) goes first, so it can never replace a protocol or credential header.
     const headers = {
+      ...originHeaders(),
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
       'MCP-Protocol-Version': this.protocolVersion,
-      'User-Agent': `junis-kit/${KIT_VERSION}`,
+      'User-Agent': userAgent(),
     };
     if (this.protocol === 'modern' && method) {
       headers['Mcp-Method'] = method;
@@ -86,12 +100,32 @@ export class RemoteMcp {
         ...(params._meta || {}),
         [`${META}protocolVersion`]: MODERN_PROTOCOL_VERSION,
         [`${META}clientCapabilities`]: {},
-        [`${META}clientInfo`]: { name: 'junis-kit', version: KIT_VERSION },
+        [`${META}clientInfo`]: clientInfo(),
       },
     };
   }
 
   async rpc(method, params = {}, options = {}) {
+    // A short-lived key close to its end is renewed first ('' at once for every other key: no file read).
+    const ahead = await freshKeyFor(this.profile, { field: 'mcp_url', url: this.url }, this.apiKey);
+    if (ahead) this.apiKey = ahead;
+    try {
+      return await this.rpcSwitching(method, params, options);
+    } catch (err) {
+      // Refused at the door (HTTP 401): nothing ran, so a read goes again once with a key stored meanwhile.
+      if (err?.status !== 401 || options.signal?.aborted || !this.mayResend(method, params, options)) throw err;
+      const fresh = await this.replacedKey();
+      if (!fresh) throw err;
+      this.apiKey = fresh;
+      return this.rpcSwitching(method, params, options);
+    }
+  }
+
+  mayResend(method, params, { retryOnAuth = false } = {}) {
+    return method !== 'tools/call' || retryOnAuth || READ_PREFIX.test(String(params?.name || ''));
+  }
+
+  async rpcSwitching(method, params = {}, options = {}) {
     try {
       return await this.rpcOnce(method, params, options);
     } catch (err) {
@@ -165,7 +199,7 @@ export class RemoteMcp {
     return this.rpc('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'junis-kit', version: KIT_VERSION },
+      clientInfo: clientInfo(),
     });
   }
 
@@ -193,18 +227,31 @@ export class RemoteMcp {
     return tools;
   }
 
-  async callTool(name, args = {}, { signal, timeoutMs } = {}) {
-    return this.rpc('tools/call', { name, arguments: args }, { timeoutMs: timeoutMs || toolTimeoutMs(name), signal });
+  async callTool(name, args = {}, { signal, timeoutMs, retryOnAuth = false } = {}) {
+    const params = { name, arguments: args };
+    const options = { timeoutMs: timeoutMs || toolTimeoutMs(name), signal, retryOnAuth };
+    const result = await this.rpc('tools/call', params, options);
+    // The hosted server reports the platform's refusal of the key as a tool result, not as HTTP 401.
+    if (!result?.isError || signal?.aborted || !this.mayResend('tools/call', params, options)) return result;
+    if (classifyToolError(toolResultText(result)) !== 'unauthorized') return result;
+    const fresh = await this.replacedKey();
+    if (!fresh) return result;
+    this.apiKey = fresh;
+    return this.rpc('tools/call', params, options);
   }
+}
+
+function toolResultText(result) {
+  return (result?.content || [])
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
 }
 
 // Tool results arrive as MCP content blocks. Prefer the structured form, fall
 // back to parsing the text block, and keep the raw text when it is not JSON.
 export function unwrapToolResult(result) {
-  const text = (result?.content || [])
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n');
+  const text = toolResultText(result);
   if (result?.isError) return { ok: false, error: text || 'Tool call failed', data: undefined };
   if (result?.structuredContent !== undefined) {
     const structured = result.structuredContent;
@@ -277,10 +324,11 @@ export function nearToolNames(tools, name, limit = 5) {
       const parts = new Set(tool.name.toLowerCase().split(/[_-]+/));
       let shared = 0;
       for (const word of words) if (parts.has(word)) shared += 1;
-      return { name: tool.name, shared };
+      return { name: tool.name, shared, extra: parts.size - shared };
     })
     .filter((entry) => entry.shared > 0)
-    .sort((a, b) => b.shared - a.shared || a.name.localeCompare(b.name));
+    // Fewer words that were not asked for first (2026-12-14): "make_agent" means create_agent, not cancel_agent_optimization.
+    .sort((a, b) => b.shared - a.shared || a.extra - b.extra || a.name.localeCompare(b.name));
   if (scored.length) return scored.slice(0, limit).map((entry) => entry.name);
   return searchTools(tools, { query: [...words].join(' ') }).slice(0, limit).map((entry) => entry.tool.name);
 }

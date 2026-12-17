@@ -17,7 +17,7 @@ export function tempDir(prefix = 'junis-kit-test-') {
 
 function cleanEnv(extra) {
   const env = { ...process.env, ...extra };
-  for (const name of ['JUNIS_API_KEY', 'JUNIS_ORG_ID', 'JUNIS_PROFILE']) {
+  for (const name of ['JUNIS_API_KEY', 'JUNIS_ORG_ID', 'JUNIS_PROFILE', 'JUNIS_KIT_LEGACY_EXIT', 'JUNIS_KIT_CLIENT_ORIGIN', 'JUNIS_KIT_AUTH_REREAD']) {
     if (!(name in extra)) delete env[name];
   }
   return env;

@@ -4,15 +4,19 @@
 // the `mcp` subcommand, and the installer is the `install` subcommand.
 //
 // Output contract: results go to stdout as JSON (one document), messages for
-// humans go to stderr. Exit code 0 on success, 1 on failure, 2 on misuse.
+// humans go to stderr. Exit codes (docs/CLI.md): 0 success, 1 any other failure, 2 misuse, 3 credentials,
+// 4 permission, 5 not found, 6 conflict; JUNIS_KIT_LEGACY_EXIT=1 keeps 0, 1 and 2 only. Every error JSON
+// carries `action`, the kind of next step.
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { BOOLEAN_FLAGS, parseArgs, parseQuery, resolvePayload, expandFileReferences, readStdin, shellWord } from './lib/args.mjs';
-import { KIT_VERSION, credentialsPath, deleteProfile, loadStore, loginUrl, resolveProfile } from './lib/config.mjs';
+import { KIT_VERSION, credentialsPath, deleteProfile, loadStore, loginUrl, resolveProfile, revokeRefreshToken } from './lib/config.mjs';
 import { destructiveApiReason, destructiveReason } from './lib/destructive.mjs';
 import { emptyTextFieldError } from './lib/guards.mjs';
-import { KitError } from './lib/http.mjs';
+import { KitError, internalErrorJSON } from './lib/http.mjs';
+import { exitCodeFor } from './lib/errors.mjs';
 import { unwrapToolResult } from './lib/mcp-remote.mjs';
+import { withCall } from './lib/origin.mjs';
 import { openInBrowser } from './lib/browser.mjs';
 import { seconds } from './lib/run.mjs';
 import * as kit from './lib/kit-tools.mjs';
@@ -21,9 +25,10 @@ const HELP = `junis ${KIT_VERSION} — operate Junis from any agent
 
 Setup
   status [--offline]                 Connection state, organizations, next step
-  login [--browser [--restart] [--wait-seconds n] [--scopes read-only|operator|all|a,b]|--from-clipboard|--key-stdin|--from-env] [--keep-clipboard]
+  login [--browser [--restart] [--wait-seconds n] [--scopes read-only|operator|all|a,b] [--short-lived]|--from-clipboard|--key-stdin|--from-env] [--keep-clipboard]
                                      --browser: approve a key request in the browser, nothing to copy
                                      --scopes: ask for fewer permissions than the default (all)
+                                     --short-lived: a 24-hour key that renews itself (when the platform offers it)
   logout
   org list | org use <name|slug|id>
   install [--agents a,b|all] [--dry-run] [--full|--lazy] [--force] [--home dir] [--no-cli]
@@ -41,7 +46,7 @@ Operate
   session status <session-id>        Is it still running?
   session wait <session-id> [--wait-seconds n]
   session messages <session-id> [--tail n|--all] [--page-size n]
-  lint <file ...|-> [--allow key1,key2] Check instruction text before saving
+  lint <file ...|-> [--allow key1,key2] [--server]  Check instruction text before saving (--server: also the platform's check)
   wiki get <file_key> [--out file]   One wiki page: content, version, sha256
   wiki put <file_key> --file f|--text=s [--annotation s] [--summary s] [--min-chars n]
                                      Replace a page safely: refuses an empty body, saves the current page
@@ -50,6 +55,10 @@ Operate
   wiki verify <file_key>             Mark a page as checked: restarts its review timer, body untouched
   wiki list [--search text]          Page keys with their annotations; --search keeps keys that contain the text
   wiki lint                          Pages that are empty, overdue for review or hold broken [[links]]
+  wiki lock|unlock <file_key>        Owner/admin: a locked page cannot be changed by agents or keys
+  wiki runs [<session_id>]           Runs that wrote pages, or the pages one run wrote
+  wiki undo-run <session_id> [--yes] Undo one run's page changes (without --yes: the plan only)
+  wiki redact <file_key> --version n [--yes]  Erase one old version's text for good
   snapshot [--org id] [--out file]      Save an organization's squad as JSON
   snapshot list | snapshot show <file> <agent> | snapshot diff <older> <newer>
 
@@ -114,7 +123,11 @@ function promptHidden(question) {
 }
 
 async function commandBrowserLogin(flags) {
-  const pending = await kit.startBrowserLogin({ restart: Boolean(flags.restart), scopes: kit.parseKeyRequestScopes(flags.scopes) });
+  const pending = await kit.startBrowserLogin({
+    restart: Boolean(flags.restart),
+    scopes: kit.parseKeyRequestScopes(flags.scopes),
+    shortLived: Boolean(flags.short_lived),
+  });
   if (!pending.api_key && !pending.stored) {
     note(`Approve the key request at ${pending.verification_uri}`);
     // The browser opens only for a person at a terminal; an agent relays the link.
@@ -126,7 +139,7 @@ async function commandBrowserLogin(flags) {
   const out = await kit.finishBrowserLogin({ waitSeconds: seconds(flags.wait_seconds, interactive ? 600 : pending.reused ? 90 : 0) });
   if (out.status === 'waiting_for_approval') {
     // Quoted when the name has characters a shell would split or expand.
-    const again = pending.profile ? ` --profile ${shellWord(pending.profile)}` : '';
+    const again = `${pending.profile ? ` --profile ${shellWord(pending.profile)}` : ''}${pending.short_lived ? ' --short-lived' : ''}`;
     return { ...out, then: `After the user approves, run \`login --browser${again}\` again within five minutes: it continues the same request.` };
   }
   return out;
@@ -135,6 +148,12 @@ async function commandBrowserLogin(flags) {
 async function commandLogin({ flags }) {
   const options = { keepClipboard: Boolean(flags.keep_clipboard) };
   if (flags.browser || flags.device) return commandBrowserLogin(flags);
+  if (flags.short_lived) {
+    throw new KitError('--short-lived applies to --browser only', {
+      code: 'usage',
+      hint: 'A short-lived key is issued by a browser approval: login --browser --short-lived.',
+    });
+  }
   if (flags.scopes !== undefined) {
     throw new KitError('--scopes applies to --browser only', {
       code: 'usage',
@@ -165,18 +184,24 @@ async function commandLogin({ flags }) {
   return kit.connect({ ...options, key });
 }
 
-function commandLogout() {
+async function commandLogout() {
   const profile = resolveProfile();
   kit.forgetBrowserLogin(profile.name);
+  // A short-lived key's refresh token is revoked on the platform first, so a copy of the file cannot renew itself.
+  const shortLived = Boolean(loadStore().profiles[profile.name]?.refresh_token);
+  const revoked = shortLived ? await revokeRefreshToken(profile.name) : false;
   const removed = deleteProfile(profile.name);
   const remaining = Object.keys(loadStore().profiles);
   return {
     logged_out: removed,
     profile: profile.name,
     ...(remaining.length ? { other_profiles: remaining } : {}),
-    note: removed
-      ? `Removed the stored key from ${credentialsPath()}. The key itself stays valid until it is revoked at ${loginUrl(profile)}.`
-      : 'No stored key for this profile.',
+    ...(shortLived ? { refresh_revoked: revoked } : {}),
+    note: !removed
+      ? 'No stored key for this profile.'
+      : shortLived && revoked
+        ? `Removed the stored key from ${credentialsPath()} and revoked it on the platform.`
+        : `Removed the stored key from ${credentialsPath()}. The key itself stays valid until it is revoked at ${loginUrl(profile)}.`,
   };
 }
 
@@ -244,15 +269,20 @@ async function commandApi({ positionals, flags, pairs }) {
   return kit.callApi({ method: upper, path, query, body: payload ?? {} });
 }
 
-function commandLint({ positionals, flags }) {
+async function commandLint({ positionals, flags }) {
   const allowedKeys = typeof flags.allow === 'string' ? flags.allow.split(',').map((key) => key.trim()).filter(Boolean) : [];
   // Reading stdin is explicit ("-"): a caller that forgot the file name must
   // not hang on an open pipe.
   if (!positionals.length) throw new KitError('Usage: lint <file ...|->', { code: 'usage' });
   const files = positionals.map((target) => {
     const text = target === '-' ? readStdin() : fs.readFileSync(target, 'utf8');
-    return { file: target === '-' ? '(stdin)' : target, characters: text.length, ...kit.lint(text, { allowedKeys }) };
+    return { file: target === '-' ? '(stdin)' : target, characters: text.length, text, ...kit.lint(text, { allowedKeys }) };
   });
+  // --server (2026-12-14): the platform's own check next to the local one; its result is the reference. The exit code stays the local one.
+  for (const file of files) {
+    if (flags.server) file.server = await kit.lintOnServer(file.text, { allowedKeys });
+    delete file.text;
+  }
   const ok = files.every((file) => file.ok);
   return { ok, files, exitCode: ok ? 0 : 1 };
 }
@@ -307,7 +337,8 @@ async function main() {
     return 2;
   }
 
-  const result = await handler(parsed);
+  // The platform sees the command as the tool name (X-Junis-Tool: cli:<command>) and one request id for the whole command.
+  const result = await withCall(`cli:${command}`, () => handler(parsed));
   let exitCode = 0;
   if (result && typeof result === 'object' && 'exitCode' in result) {
     exitCode = result.exitCode;
@@ -326,8 +357,8 @@ function finish(code) {
 main()
   .then(finish)
   .catch((err) => {
-    const payload = err instanceof KitError ? err.toJSON() : { error: 'internal', message: err.message };
+    const payload = err instanceof KitError ? err.toJSON() : internalErrorJSON(err);
     if (err.code === 'not_logged_in' && !payload.detail) payload.detail = kit.setupSteps(resolveProfile());
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-    finish(err.code === 'usage' || err.code === 'needs_confirmation' ? 2 : 1);
+    finish(err instanceof KitError ? exitCodeFor(err) : 1);
   });

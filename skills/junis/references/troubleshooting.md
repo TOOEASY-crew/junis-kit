@@ -5,6 +5,7 @@ Find the message or symptom, apply the fix. For faults in how a squad behaves
 
 ## Contents
 
+- Exit codes and the error JSON
 - Setup on this machine
 - Access and billing
 - Calls that are refused
@@ -12,6 +13,25 @@ Find the message or symptom, apply the fix. For faults in how a squad behaves
 - Running
 - Connections
 - When nothing here matches
+
+## Exit codes and the error JSON
+
+Every failure prints one JSON object: `error` (the code), `message`, `action`
+(`sign_in`, `fix_input`, `ask_owner`, `retry_later` or `none`), and usually
+`hint` and `status`. The command line exits with:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Any failure not below |
+| 2 | Misuse, or `needs_confirmation` |
+| 3 | Not logged in, or the key was rejected |
+| 4 | Permission (HTTP 403) |
+| 5 | Not found |
+| 6 | Conflict |
+
+`JUNIS_KIT_LEGACY_EXIT=1` keeps the old codes (0, 1, 2). The full table of
+codes and actions is `docs/CLI.md` in the kit's repository.
 
 ## Setup on this machine
 
@@ -71,6 +91,10 @@ See the table in [onboarding.md](onboarding.md), "Access errors". In short:
 | 413 | Body too large | Send fewer or smaller files per call. |
 | 400 `file_too_large` on a RAG upload | Over 10 MB per file through the API (10 files per call) | Split the file, or the user uploads it at `https://junis.ai/team/rag-knowledge` (PDF and Word files up to 50 MB there). |
 | 403 `insufficient_scopes` naming `actions:…`, 404 `feature_disabled` on an `actions_` call, or an `error.code` in an action run (`bad_arguments`, `unknown_entity`, `precondition_failed`, `missing_secret`, `host_not_allowed`, `tool_changed`, `executor_error`, …) | Actions are opt-in on the key, can be off for the organization, and refuse a run before anything is sent | [actions.md](actions.md), "Errors". A key made before Actions existed, or with the default permissions, lacks the three permissions: the user adds them, or connects again with browser login. |
+| 403 `grader_locked` on a schedule or agent change | The organization locked its success criteria and the call changes or deletes them | [improving.md](improving.md), Step 5: the user changes it in the web app, or an owner's or admin's key with `evals:manage` does. |
+| `ORG_RUN_LIMIT` in the web chat | The organization limits how many responses run at once (`get_run_limits`); only web chat and playground turns count | Wait about 30 seconds and send again, or ask an owner or admin to raise it (`set_run_limits`). API, scheduled and channel runs are not limited by it unless the limit has `count_unattended: true` (then a scheduled run with no free place does not run). |
+| 409 `draft_required` on an agent change | The organization changes squads through drafts | [improving.md](improving.md), "Organizations that change squads through drafts": pass `draft_document` to `create_agent_draft`; do not retry the edit. |
+| 503 `ledger_unavailable` on a security change | The organization's action ledger could not be written, so nothing was changed | Send the same call once more. `get_action_ledger` reads the ledger (ids and field names only). |
 | "failed after 3 attempts" | The platform tool's connection to the backend failed; a POST is retried only when the platform was certainly not reached | Check the state before repeating a create or send. |
 
 ## Building
@@ -89,6 +113,11 @@ See the table in [onboarding.md](onboarding.md), "Access errors". In short:
 
 ## Running
 
+In Claude Code, hand a long run's record to the plugin's read-only
+`junis-run-reader` agent instead of reading it here: give it the session id
+and organization, and it returns what failed, in which agent, and three lines
+of evidence, without the session text entering this conversation.
+
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | The agent fails immediately on every request | An unregistered model; `{artifact.…}` in the instruction; a provider error (400) shown in the session messages | `list_llm_models`; remove the `{artifact.…}` reference; read the error in the messages and fix the setting it names. |
@@ -97,6 +126,7 @@ See the table in [onboarding.md](onboarding.md), "Access errors". In short:
 | The answer is wrapped in a code fence although JSON was required | No rule against it, often on the orchestrator's own replies | Add the output contract to that agent. |
 | The second request in a session is answered by the wrong agent | The session stays with the last sub-agent | New session per unrelated request. |
 | A run "completed" with an empty answer | An agent ended on a tool call or handed over with empty text | [handoff.md](handoff.md), "Writing the sender". |
+| A sub-agent's text is missing from the stream, or a `stream: false` answer is empty although the session has text | That agent's responses are hidden (`response_visibility` other than `visible`); since 2026-12-10 hidden text and thinking are not sent outside the platform, only progress signals | Check this first. The session rows still hold it (`get_session_messages`, or `GET /sessions/<id>/messages` without `visibility`); make the agent that writes the answer visible ([running.md](running.md), "Reading earlier runs"). |
 | A scheduled run is `contract_unmet` although the answer looks fine | A success rule of the schedule failed: a required or forbidden tool, a tool count, or text the answer had to contain | Read `result.completion_check.criteria`; fix the squad, or the rule if good runs break it too ([schedules.md](schedules.md), "Success rules"). |
 | A run's session starts with `skipped:` and has no messages | The precondition found no work on the board, so nothing ran (`skipped_no_work`, no cost) | Nothing to fix. Add tasks to the board, or remove the precondition. |
 | A run went on without a sub-agent (`agents_dropped`) | That sub-agent could not be built: switched off, an unregistered model or a broken setting | `get_agent_effective_config` of its parent (`unresolved_children`), then fix the agent named there. |
@@ -140,3 +170,18 @@ See the table in [onboarding.md](onboarding.md), "Access errors". In short:
 3. Compare the agent's settings with a working agent of the same kind.
 4. Report to the user exactly what you sent, what came back, and what you
    ruled out. For platform faults the contact is `contact@junis.ai`.
+
+
+## More answers and what they mean (2026-12-14)
+
+- **`confirmation_needed` from a delete or rollback**: deletions and rollbacks take two calls — show the `summary`, then call again with the `confirm_token`. 409 `confirm_token_mismatch` = the target changed; ask again.
+- **403 `mfa_required`**: the organization requires two-step sign-in for admins — set it up in Settings › Security and sign in again. **403 `step_up_required`**: a sensitive web action needs re-confirmation in the web app; keys are not asked.
+- **A turn stopped with `ORG_MODEL_KEY_UNAVAILABLE`**: the organization's own provider key was refused or switched off — check it in Team settings (or `GET /management/org-model-keys`).
+- **422 `model_not_allowed`**: the organization keeps an allowed-model list — choose from the answer's `allowed_models`.
+- **422 `model_not_available`** (2026-12-16): the model named is turned off (`status: inactive`) or not registered — the platform refuses saves that newly pick one. Choose an active model from `list_llm_models` and save again; agents already running on it keep running.
+- **Wiki 409 `page_locked`**: an owner or admin locked the page; agents and keys cannot change it — do not retry. **`version_redacted`**: that old version's text was erased.
+- **Which credentials a tool used**: tool-call rows carry `credential_tier` (user, organization, system, composio, device) where recorded — an organization key never sees personal credentials.
+- **A channel or Slack answer came late or never**: `GET /management/deliveries` shows the outbox state.
+- **`budget_stopped` / `turn_cost_limit`**: the run reached its `max_cost_usd`.
+- **409 `idempotency_run_failed_after_tools`** (2026-12-16): the same `Idempotency-Key` was sent again for a run that failed after it had already used tools that may have changed something (`tools_ran: true`). It is not run again with that key. Do not resend: read `messages_path` to see what ran, tell the user, and only if they want it run again send it as a new request with a new key.
+- **A list answer with `_junis_truncated: {key, total, returned}`, or any answer that starts with `_truncated`**: the first is the `limit` you passed to a `list_*` tool (0 = all) — `key` is the list that was cut, `total` the rows the platform sent (itself possibly a page), `returned` the rows left; the second is the hosted server's size cap, which shortened long texts (ending in "…") and dropped rows from the end of lists (`lists: [{path, kept, of}]`) — a new key, token or client secret is never cut. When both are there, `returned` already counts the cap's cut. Narrow the request (a filter, a smaller `limit`, one item's `get_*`) instead of retrying the same call — it is cut the same way again.

@@ -173,3 +173,9 @@ family from the list is a valid temporary measure, with the user's agreement.
   Start new sessions for unrelated requests.
 - Web search, content generation, sandbox time and some MCP platforms are
   billed on top of tokens.
+
+
+## Allowed models, retiring models and the organization's own keys (2026-12-14)
+
+- An organization may keep an allowed-model list (the policy `allowed_models`, owner only). `GET /management/llm-models` then lists only those plus `default_model`; `?include_disallowed=true` shows the rest with `allowed`. A model with `retires_at` and `successor` is retiring — move the agents before that date.
+- **The organization's own provider keys** (OpenAI, Anthropic, OpenRouter — Team settings; API: an organization key created by the current owner with the opt-in scope `model_keys:manage`): while a key is on, agent model calls to that provider are billed to it (no model charge; the platform fee and tool fees such as web search and skills stay on credits). A refused key stops the turn with a notice instead of falling back to credits. To use the key for some agents only, `PATCH /management/org-model-keys/<provider>` with `agent_ids` (1-200 ids; `null` = every agent again) — the other agents use credits.

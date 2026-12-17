@@ -115,7 +115,12 @@ every run and gives the verdict `contract_unmet` when a rule is broken.
   it failed; inside a script or an agent attached as a tool only successful
   calls are seen; up to 20), `min_tool_calls` and `max_tool_calls` (0 to 1000),
   `must_include` and `must_not_include` (fixed text looked for in the final
-  answer, case and spacing ignored; up to 10 of up to 200 characters each).
+  answer, case and spacing ignored; up to 10 of up to 200 characters each),
+  `min_tool_calls_by_agent` (`{"<agent name>": n}`, up to 20 agents: tool
+  calls each agent must make; a for-each item counts as
+  `<step>_item_<n>`) and `min_map_successes` (items with a result, in each
+  for-each step that ran; a run where no for-each step ran is not counted
+  against it).
   `required_tools` inside `contract`, or a tool both required and forbidden,
   is refused with 400. An empty `contract` or `null` removes it.
 
@@ -168,6 +173,38 @@ schedule that already has one (send the same value back) or remove it.
   creates it); otherwise 400.
 - Run Now and retries run whatever the board holds.
 
+More run rules (owner or admin key, like `precondition`):
+
+- `"precondition": {..., "when_empty": "disable", "disable_after": 3}` turns
+  the schedule off after that many skipped beats in a row (default 1, up to
+  100). It stays off until someone turns it back on; its `task_metadata`
+  carries `disabled_reason: "board_empty"`.
+- `"continue_while_work": {"max_runs": 5, "min_interval_s": 300}` (needs the
+  board `precondition`): after a successful run, while the board still has
+  work, the next run starts (at most `max_runs` in a chain, 1–10, at least
+  `min_interval_s` apart, 60–3600). Each run is billed. The chain stops at a
+  run that is not a success, an empty board, or a schedule that was edited or
+  turned off. Chained runs have `result.chain_index` and `chain_of`.
+- `"precondition": {"type": "knowledge_changed"}` runs only when the
+  organization's Knowledge (entities and relations) changed since the last
+  successful run (`result.precondition_checked_at`). It does not look at
+  personal knowledge, and sees deletions only in organizations that record
+  them. A schedule whose own agents write to the organization's Knowledge
+  (approved agent notes, ingests, attribute updates) wakes itself almost every
+  time — send those writes elsewhere (personal knowledge, the board, files),
+  or use a plain repeating schedule.
+
+A schedule the platform turned off has `task_metadata.disabled_reason`:
+`inactive_30d` (no successful run in 30 days), `board_empty`,
+`credit_exhausted`, `owner_inactive`, `creator_removed`. An organization that
+saved an alert webhook (`set_org_notice_webhook`: an `https` address and the
+name of an Org Key holding the signing secret) also gets a signed message
+when that happens, when a scheduled run does not succeed, and when an app
+connection stops working — ids, a state and a reason code, no conversation
+content. After 10 failed deliveries in a row the webhook turns itself off
+(`get_org_notice_webhook` shows `auto_disabled`); saving it again turns it
+back on.
+
 ## Running now
 
 `junis_api POST /management/schedules/<id>/run-now` starts a run at once and
@@ -176,6 +213,50 @@ run; find the run in `/runs`. A paused schedule is not run although the call
 answers success: enable it first. While a run of that schedule is active, or
 one started in the last 30 seconds, it answers `already_running` with
 `existing_run_id` instead of starting another.
+
+An optional body `{"input": "<text, up to 16,000 characters>"}` gives this
+run alone some material: it is attached after the prompt as data, not as
+instructions, and the run keeps only its length and hash
+(`result.run_input`). In an organization that asks before writes after
+outside content (`untrusted_egress`), that input counts as outside content.
+An `Idempotency-Key` header (up to 255 characters) makes a resend safe: the
+same key and input within 24 hours returns the first answer with
+`idempotent_replay: true` and starts nothing; the same key with other input
+is 422, and 409 while the first request is still being handled.
+
+### Started by another system (triggers)
+
+`create_schedule_trigger(schedule_id)` gives a public address; another system
+POSTs to it with a Standard Webhooks signature (`webhook-id`,
+`webhook-timestamp`, `webhook-signature`) and the schedule runs once, billed
+like Run Now. The request body (JSON or text, ≤16,000 characters) reaches the
+agents as data. The secret (`whsec_…`) is in the create result only: hand it to
+the user then and never write it into a file, log or summary. A turned-off
+schedule answers 409; the same `webhook-id` within 24 hours gets the first
+answer. `rotate_schedule_trigger` makes a new secret (the old one keeps working
+for `grace_hours`, default 24), `delete_schedule_trigger` removes the address,
+`list_schedule_triggers` shows counts and limits but never a secret.
+
+When the event happens on the user's own computer (a file arrives, a build
+ends), no secret is needed: with the computer connected (`npx junis`), run
+`npx junis trigger <trigger_id> --event-id <name of this event> [--text "…"]`
+there. It works for schedules that person created, from their device linked to
+an agent of that team, on servers that turned device events on (otherwise exit
+2, "cannot run that trigger"). The same `--event-id` never runs twice, so
+retries are safe; exit 0 accepted, 3 refused (schedule off, already running),
+4 try later.
+
+Rotating replaces only the secret it was asked to replace: the tool sends the
+trigger's current `secret_hint` (it reads it first when you pass none). If the
+answer is `already_rotated: true`, the rotation already happened — a resend, a
+replayed confirmation or someone else — and no new secret is in it: list the
+triggers to see the current `secret_hint` and do not rotate again. Ask the user
+before rotating; the sending system needs the new secret before the grace
+period ends. A create carries its own idempotency key, so a resend inside the
+same call cannot make a second trigger; if the answer says `created: true`
+without a secret, the trigger exists and its secret was in the lost answer —
+rotate it for a new one. A new create call is a new trigger: list the triggers
+before creating again.
 
 ## Reading results
 
@@ -285,3 +366,9 @@ Tell the user: what runs, when (Korea time and their own), who pays, where
 results appear, where failures are reported (`alert_webhook`, or nowhere),
 and what they must still connect for it to work. Schedules run without anyone
 watching, so anything missing fails silently until someone looks.
+
+
+## Budgets and unattended approvals (2026-12-14)
+
+- `metadata.max_cost_usd` (0.05-10,000) stops a scheduled run before its next model call once it has used that many USD of credits; the run ends as `budget_stopped` and is not retried. `update_schedule` replaces the whole metadata: read it first and keep the other keys.
+- With the organization setting `unattended_approvals` on (`PUT /management/tool-safety/unattended-approvals {enabled}`), a scheduled run that stops at a tool needing a person's OK leaves a request the run's owner can approve later on the web (Approvals); approving runs nothing until they continue the conversation. Destructive, device and repo_push tools are never offered.

@@ -29,7 +29,7 @@ claude plugin install junis@junis-kit --scope user
 Every other supported agent on this machine, pinned to a release tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
 ```
 
 The latest commit:
@@ -46,9 +46,9 @@ uploaded once under Customize > Skills) and Claude Code (`claude-code`).
 
 ```bash
 # Print the plan and change no agent configuration
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
 # Only some agents
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.1.0/install.sh | JUNIS_KIT_REF=v0.1.0 sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
 # Skill only, for any agent that reads Agent Skills
 npx skills add TOOEASY-crew/junis-kit -g
 ```
@@ -133,6 +133,11 @@ stories.
   widget's knowledge search sees only those sources. It runs only on the domains you allow, with a
   message limit per visitor and without the tools you block.
 
+The folders under `examples/` can also be installed as one pack: `node scripts/example-pack.mjs
+examples/<name> > body.json` prints the request body (nothing is sent), `junis.mjs api POST /management/packs/plan
+--file body.json` shows what would change and returns a `confirm_token`, and the same body with that token goes to
+`/management/packs/apply` (undo with `/management/packs/rollback`).
+
 ## Capabilities
 
 Counts are as of November 2026. The kit reads every list live, so new models and tools work without a
@@ -189,7 +194,7 @@ the key in one file, shapes the tool list per agent and returns a session id to 
 | Part | Role |
 | --- | --- |
 | Skill (`skills/junis/`) | Operating rules, known traps and 21 reference files, one per kind of job |
-| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (298 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
+| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (530 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
 | Installer (`install.sh`, `junis.mjs install`) | Finds the coding agents on this machine and registers the skill and the MCP server with each |
 
 `skills/junis/scripts/junis.mjs` and its `lib/` modules are the command line, the bridge and the
@@ -213,6 +218,9 @@ tools do not appear twice.
 - Requests that carry the key never follow redirects. Address overrides must use https (plain http only
   for this machine) and point at `junis.ai`, a subdomain of it or this machine, unless
   `JUNIS_ALLOW_CUSTOM_HOST=1` is also set.
+- Each request names the calling agent and its version (as the agent reports them), the kit's version
+  and script fingerprint, the tool or command, and a random id per tool call, for the platform's records.
+  Never a message, a file or anything that identifies you. `JUNIS_KIT_CLIENT_ORIGIN=0` turns this off.
 - Deletions, unlinks, whole-text and list replacements, revealing stored secrets, switching the web
   app's organization, Knowledge calls that replace data, and action runs (which act in your own
   systems) stop for your answer. In Claude Code the
@@ -260,7 +268,9 @@ junis.mjs install | uninstall | mcp [--lazy]
 ```
 
 `--help` lists every flag. A run that outlasts the wait returns a session id; the kit never sends a run
-twice.
+twice. Exit codes: 0 success, 1 failure, 2 misuse, 3 credentials, 4 permission, 5 not found, 6 conflict;
+every error JSON has an `action` field. [docs/CLI.md](docs/CLI.md) lists every error code. A command
+that keeps waiting (`session wait`) picks up a key stored meanwhile by a login in another window.
 
 | Variable | Effect |
 | --- | --- |
@@ -271,6 +281,10 @@ twice.
 | `JUNIS_KIT_REF`, `JUNIS_KIT_REPO` | Tag or branch, and repository, that `install.sh` installs |
 | `JUNIS_API_BASE`, `JUNIS_MCP_URL`, `JUNIS_WEB_URL` | Address overrides (see Security) |
 | `JUNIS_ALLOW_CUSTOM_HOST` | `1` allows an override outside `junis.ai`; `status` and `doctor` then name the host |
+| `JUNIS_KIT_CLIENT_ORIGIN` | `0` stops naming the calling agent, the tool and the request id to the platform (see Security) |
+| `JUNIS_KIT_AUTH_REREAD` | `0` stops a running command from reading the stored key again after the platform rejects its key |
+| `JUNIS_KIT_LEGACY_EXIT` | `1` keeps the 0.1.0 exit codes (0, 1, 2); see `docs/CLI.md` |
+| `JUNIS_KIT_BACKGROUND_RUNS` | `1` makes `run` ask the platform to start the run in the background (with an `Idempotency-Key`) and follow it; unset, the request waits for the answer as before |
 | `JUNIS_KIT_SERVER_SKILLS` | `1` makes the bridge ask the hosted server whether it serves skills and relay them; unset, it asks nothing (see `docs/ARCHITECTURE.md`, Server skills) |
 
 `junis.mjs doctor`, or asking your agent to check the Junis connection, checks Node, the bridge, the
@@ -314,9 +328,9 @@ Issues and pull requests are welcome. Development rules are in `AGENTS.md`, the 
 open a pull request; it checks that every manifest matches `kit.json` and runs the test suites. A change
 to the skill's behaviour comes with an eval case. Change `README.md` and `README.ko.md` together.
 
-Every commit on `main` reaches plugin users. For a fixed version, install with `install.sh` and a tag (`JUNIS_KIT_REF`). To release, run
-`node scripts/build-manifests.mjs --set-version <x.y.z>` and `npm run check`, then tag the commit
-`v<x.y.z>`.
+Every commit on `main` reaches plugin users. For a fixed version, install with `install.sh` and a tag (`JUNIS_KIT_REF`). To release,
+follow `docs/RELEASING.md`: one eval run and its summary in `evals/history/`, `--set-version <x.y.z>`, the
+CHANGELOG, `npm run check`, then the commit and its `v<x.y.z>` tag in the same push.
 
 ## License
 

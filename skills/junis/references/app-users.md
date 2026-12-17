@@ -276,6 +276,13 @@ again; it then runs once without a card, only when the tool and its arguments
 are exactly what the user approved. Anything else shows the usual card.
 Requests expire after 24 hours.
 
+Newer platforms add `args_full` (every argument that would run, secrets
+masked, up to 16,000 characters) and `args_complete`: show `args_full` before
+the user approves. 409 `args_unviewable` = the input is too large to show in
+full, so it cannot be approved — declining still works. An approval is bound
+to the agent that asked, its source platform and the MCP tool's definition;
+if the definition changes, the approval is not used and the user is asked again.
+
 ## Step 11: photos, files and voice memos
 
 ```
@@ -355,6 +362,11 @@ Turn rooms on once: `PUT /management/app-rooms {"enabled": true}` (optionally
 - A room runs as its own account, so the agent there knows only what was said
   in the room: no member's memory, connections or computer. Do not promise
   "it knows my calendar" in a room.
+- Confirmation cards in rooms (`PUT /management/app-rooms` with
+  `"tool_approvals": true`, off by default; omitted when saving = kept): a tool
+  that needs a person's OK waits for a card that only the person who started
+  that turn may decide (`GET`/`POST /rooms/<id>/approvals/<message_id>`; an
+  organization key acts as that person with `on_behalf_of`).
 - Limits: 50 rooms a person can be in, 30 new rooms a day per person
   (`room_create_limit`), 20 members, 8 open room streams per person
   (`too_many_streams`). A new member can read what was said before they
@@ -446,7 +458,8 @@ Who really sent it:
 - Telegram senders are verified by Telegram.
 
 The key named by `api_key_id` needs `users:delegate` and `orchestrator:invoke`,
-plus `agents:invoke` when `agent_id` is set.
+plus `agents:invoke` when `agent_id` is set. Add `"send_files": true` to the
+setup to end a reply with links to the files that turn made (off by default).
 
 A user connects a channel from the app: `POST /me/channels/telegram/link`
 returns a code and, for Telegram, a link to open; sending the code on that
@@ -709,3 +722,15 @@ user's feed:
 The example app shows a "Sign in" button on such a feed item, opens the view
 in a new tab, asks every few seconds whether it ended, and then tells the
 assistant (`examples/personal-assistant/index.html`, `signInRow`).
+
+
+## More for app users (2026-12-14)
+
+- `/me/apps?scope=all` = the user's own pages plus the organization's listed apps (`owner: "org"`, open only).
+- **Spending**: with per-person spend limits on, `create_app_user` may set `spend_limit_usd`; `GET /me/usage` (pass) shows spent, limit, percent and reset day.
+- **Onboarding** (`PUT /management/app-onboarding {api_key_id, agent_id, briefing?, daily_people?}`): a newly connected user gets one turn of a dedicated read-only agent (the orchestrator is refused) that leaves idea cards (`data.type = "draft"`, `draft.source = "onboarding"`) and a briefing card whose `data.offer = {type: "daily_schedule", time}` is only an offer — if the person accepts, the app creates it with `POST /me/schedules`. Once per person; a daily cap per organization; the organization pays.
+- **Watches with drafts**: `set_app_watches(drafts=true)` plus `prepare_draft_for_user` on the watch agent leaves a draft for the user (one notice per run). Background runs that end leave a feed item of kind `run` (`background_run_notices`, no answer text).
+- **Web rooms** (`team_rooms`): people of the organization use the same room on the web; turning it on needs an organization key whose copy the server keeps; `smart` mode's classification call has no platform fee; a room may carry standing `instructions`.
+- **Secrets**: a one-time secret link from `request_secret` (`/secret-drop#<token>`) stores the value for the user without it passing through chat; the feed shows `secret_saved` (no value). The link page only adds new keys (409 `exists`).
+- **AI notice**: conversation API answers carry `X-Junis-AI-Generated: true`. Telling end users that they talk to an AI in your app is your app's job; channel messages get the platform's notice (`ai_notice.channels`).
+- **Growth summary**: `GET /me/growth/weekly` and `PUT /me/growth/weekly {enabled, weekday?, hour?, timezone?}` — the person's own choice; off by default, one feed line a week (`data.type: growth_weekly`), never for an empty week; monthly recaps only when an admin turned them on.

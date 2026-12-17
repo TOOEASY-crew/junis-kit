@@ -95,6 +95,14 @@ memory API acts in the key's organization (or the `organization_id` you pass).
 - The user sees their memory at `https://junis.ai/memory` (Basic or Pro plan).
   Editing there may be switched off for the account; `patch_memory_content`
   always works for the profile.
+- Pinning (`list_memory_pins`, `pin_memory`, `unpin_memory`; same `user_id`
+  rule): a pinned `d0`, `d1`, `d30`, `d90` or `d365` file, or one line of
+  `memory_d0.md`, is left as it is by the nightly jobs (they do not supersede,
+  expire or compress it). The person can still edit it, and deleting the file
+  removes its pins. Up to 50 pins and 4,000 characters of pinned lines per
+  person. `user.md` is never rewritten overnight, so it is not pinned. A line
+  is pinned by its exact current text; if the line changes, the pin shows
+  `status: "missing"`.
 
 ### What agents saved right after reading outside content
 
@@ -203,6 +211,15 @@ should colour every answer, and memory for what concerns one person.
 | "Make it sound more formal" | Patch `identity.md`. Test with a new conversation. |
 | "It should always put customer safety first" | Patch `soul.md`. |
 | "Remember that I am the marketing lead" | Patch the user's `user.md`. |
+| "Learn how I write from my sent mail" | No platform feature is needed. Link the person's mail app to the orchestrator ([connections.md](connections.md)) with only the tools that read mail, none that send or delete. Add to its instruction: on request, read about twenty recent sent messages, describe the writing style in at most eight lines (greeting, length, formality, sign-off, language) without quoting a message, a name or an address, and save that with `update_user_memory`. Run it on request, not on a schedule; each person connects their own mailbox. The save is listed by `list_memory_provenance` as made after reading outside content. |
 | "Keep a log of what the weekly job found" | Give the job's last agent `wiki_append` and `wiki_create`, name the page in its instruction, and say to create it when the append reports it missing. |
 | "What does it know about me?" | Read the memory directory and summarize; point to `https://junis.ai/memory`. |
 | "Did it save something from that page?", "take that back" | `list_memory_provenance`, show the items, then keep or undo each one the user names ("What agents saved right after reading outside content"). |
+
+
+## Squad notes, replaced memory and the outside-content mark (2026-12-14)
+
+- **Squad notes** (organization setting, off by default; `GET/PUT /management/memory-scopes`): an agent saves a note with `save_to_eternal_memory(scope="squad")` and it reaches every user's conversation with that squad. Only owners and admins (or members, by the setting) write them; app users never; no personal information. Turning it off keeps the notes and stops showing them. 409 `not_ready` = the server has not switched its memory table yet — try later.
+- **Replaced memory**: the nightly consolidation keeps the files it replaced for a while (`GET /management/memory/superseded` — no text); bring one back with `POST …/superseded/<id>/revive`.
+- **Outside-content mark** (an organization policy, off by default): memory written right after the agent read outside content is shown in the conversation with a "saved right after outside content" mark until someone keeps or undoes it (`list_memory_provenance` shows `marked`). It never blocks the write.
+- **Wiki pages**: a page an owner or admin locked cannot be changed by agents or API keys (409 `page_locked` — do not retry; edit it in the web wiki editor or unlock it). Inside a parallel step write with `wiki_update(expected_version=…)`, `wiki_append` or `wiki_edit` so siblings do not overwrite each other. With precise reads on (`wiki_precise_read`), `wiki_read` takes `section`, `lines` or `head_chars` and `wiki_search` takes `file_key`. Undo what one run wrote: `junis_wiki` action `runs` → `undo_run` without confirmation (the plan, with `skipped` reasons) → `undo_run` confirmed (call again while `remaining > 0`). A secret left in an old version: fix the current page, then `redact` that version (erased for good). Whole-wiki export and import: `GET /management/wiki/export?prefix=` (ZIP) and `POST /management/wiki/import` (multipart `file`, `prefix`, `dry_run`).

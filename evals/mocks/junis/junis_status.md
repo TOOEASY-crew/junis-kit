@@ -1,5 +1,5 @@
 {
- "kit_version": "0.1.0",
+ "kit_version": "0.2.0",
  "environment": "prod",
  "logged_in": true,
  "key": "jns_user_ab12…(41 chars)",

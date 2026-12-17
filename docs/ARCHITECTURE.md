@@ -20,7 +20,7 @@ reachable by conversation. Constraints that shaped the design:
 
 | Option | Why not |
 | --- | --- |
-| Skill only, pointing agents at the hosted MCP server | Every agent's MCP config would hold the bearer key in plain text; the hosted catalogue costs ~444 KB of tool JSON per session (298 tools in `tests/fixtures/tools-list.prod.json`) (its instructions are short, about 1.9 K characters, and its 128 K-character guide is fetched on demand with `get_guide`); long runs exceed client tool timeouts; nothing runs in agents without MCP. |
+| Skill only, pointing agents at the hosted MCP server | Every agent's MCP config would hold the bearer key in plain text; the hosted catalogue costs ~762 KB of tool JSON per session (530 tools in `tests/fixtures/tools-list.prod.json`) (its instructions are short, about 1.9 K characters, and its 164 K-character guide is fetched on demand with `get_guide`); long runs exceed client tool timeouts; nothing runs in agents without MCP. |
 | Hosted MCP only, no skill | The tools say what exists, not how to use it safely. Every pitfall in the research (wrong organization, `update_*` losing text, braces breaking agents, double-sent runs) happens with tools alone. The eval baseline arm shows this. |
 | Claude Code plugin with the hosted URL | Claude Code only; same secret and context problems. |
 | **Hybrid: skill + local bridge + installer** | Chosen. The bridge holds the one credential, shapes the tool surface per agent, follows long runs, and turns platform errors into next steps; the skill carries judgement; the installer makes it one command everywhere. |
@@ -43,6 +43,16 @@ junis.mjs mcp [--lazy]          ← same file: CLI · bridge · installer
                    no key → https://api.junis.ai/api/user/api-keys/device   (browser login)
 ```
 
+What the kit tells the platform with each request (`lib/origin.mjs`, record-only on the platform, never
+used for access, billing or limits): the host's name and version from its `initialize` or the
+2026-07-28 `_meta` clientInfo (`X-Junis-Client-Name`, `X-Junis-Client-Version`; `junis-kit` itself when
+there is no host), the kit as a hop (`X-Junis-Via: junis-kit/<version>+<fingerprint>`, the fingerprint
+being the first 12 hex characters of a SHA-256 over the installed scripts, `lib/build-id.mjs`), the tool
+or command (`X-Junis-Tool`, `cli:<command>` from the command line) and one id per tool call
+(`X-Request-ID`, the same on every platform request the call makes). Never message content, files, paths
+or user identifiers. The headers go before the credential headers, so they can never replace one.
+`JUNIS_KIT_CLIENT_ORIGIN=0` sends what 0.1.0 sent.
+
 `skills/junis/SKILL.md` is loaded by the agent's skill mechanism; its references
 are read on demand, only those the job needs. The agent sees the same platform
 through either the tools or the CLI, so the skill describes both in one table.
@@ -52,7 +62,7 @@ through either the tools or the CLI, so the skill describes both in one table.
 | Mode | Who | Why |
 | --- | --- | --- |
 | Full: every platform tool listed with its schema | Claude Code | It defers MCP tool schemas and loads them on use, so the catalogue costs only names. Graders and hooks can match `mcp__plugin_junis_junis__<tool>`. |
-| Lazy: 12 kit tools; platform tools found with `junis_find_tools`, described with `junis_describe_tool`, read through `junis_read_tool` (read-only, safe to auto-approve) and changed through `junis_call_tool` (a call that `destructive.mjs` flags returns `needs_confirmation` until `confirmed=true`; `junis_api` does the same for `DELETE`/`PUT`/`PATCH`, Knowledge POSTs that replace data and `POST /actions/run`) | Everyone else | These clients load every schema up front. 12 tools cost ~10 KB against ~444 KB for the 298-tool hosted catalogue (`tests/fixtures/tools-list.prod.json`). |
+| Lazy: 12 kit tools; platform tools found with `junis_find_tools`, described with `junis_describe_tool`, read through `junis_read_tool` (read-only, safe to auto-approve) and changed through `junis_call_tool` (a call that `destructive.mjs` flags returns `needs_confirmation` until `confirmed=true`; `junis_api` does the same for `DELETE`/`PUT`/`PATCH`, Knowledge POSTs that replace data and `POST /actions/run`) | Everyone else | These clients load every schema up front. 12 tools cost ~10 KB against ~762 KB for the 530-tool hosted catalogue (`tests/fixtures/tools-list.prod.json`). |
 
 The bridge answers both protocol eras: stateless `2026-07-28` (`server/discover`,
 per-request version in `_meta`, `resultType` on results) and the `initialize`

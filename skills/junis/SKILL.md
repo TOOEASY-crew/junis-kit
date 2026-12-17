@@ -17,7 +17,7 @@ description: >-
 license: Apache-2.0
 compatibility: Needs Node.js 18 or newer and network access to junis.ai. Works through the bundled command line, the bundled MCP server, or both.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   author: TOOEASY Inc.
 ---
 

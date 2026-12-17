@@ -16,6 +16,8 @@ services (MCP, OAuth apps, the user's computer) are in
 - Generated media
 - Code and files in a sandbox
 - Calling HTTP services
+- Outside content and write tools
+- Repositories
 - Loops
 - Squad board
 - Conversation notes
@@ -234,6 +236,21 @@ put it on a confirmation list; to run scripts without internet access, turn
 off code sandbox internet in tool safety (`set_tool_safety`) — script tool calls
 still work because they run on the server.
 
+To let code sandboxes reach only some hosts:
+`set_tool_safety(sandbox_internet=true, sandbox_egress_mode="allowlist",
+sandbox_egress_hosts=[…])` (up to 50 host names, `*.` names, public IPv4
+addresses or /24 and narrower ranges; `"all"` removes the list). Code that
+installs packages needs the package hosts too: add the presets that
+`get_tool_safety` lists under `sandbox_egress_presets` (`python_packages`, `npm`, `github`).
+Four limits: a host name matches only HTTP on port 80 and TLS on 443 (other
+ports need an IP address); QUIC is not supported; with any host name on the
+list, all traffic to 8.8.8.8 (the sandbox's name server) is open; opening a
+host behind a shared CDN can also reach other sites served from the same
+addresses. `sandbox_egress_status` says whether the list applies on this server,
+and `sandbox_egress_preview: true` means it has not yet been checked against
+a live sandbox. Widening the list or going back to `"all"` loosens a
+safeguard: ask the user first.
+
 For agents with many MCP tools, an owner or admin can turn on "Load MCP tools
 through code" in the web dashboard (Settings tab). Agents that have
 `execute_code` and 10 or more MCP tools that scripts can call then carry only
@@ -247,6 +264,30 @@ these tools as direct calls. Because the model has not seen
 what these tools return, each `execute_code` response lists `result_shapes`
 (field names and types of each tool's result) and warns when a script read a
 field that does not exist.
+
+### Pictures, long tool results and attachments
+
+- `view_image` (pick it like any tool) lets an agent look at one picture — a
+  file in its sandbox or an https address — a few thousand input tokens each,
+  at most 3 per run.
+- `tool_result_reread` (organization setting, off) keeps a tool result that
+  was cut for 7 days and gives agents `read_tool_result` to read the rest.
+- `sandbox_attachments` (off) copies a turn's spreadsheet and document
+  attachments to `/home/user/uploads` in the code sandbox. If the sandbox may
+  reach the internet, code there can send them out.
+
+Neither setting is a simple key: an owner changes them in the web app or with
+the organization update API — not with `set_org_settings`.
+
+### Connection slots
+
+`get_connection_slots` / `set_connection_slots` say which Composio app, MCP
+server or action fills each fixed slot (crm, chat, email, calendar, tracker,
+knowledge, warehouse, storage, other). While on, sub-agents get a short
+"[Connection status]" block naming only slot and state. Saving replaces the
+whole setting and rebuilds every agent once. A skill can name the slots it
+needs in its front matter (`requires_slots`); an MCP platform can name its
+slot in `additional_config.slot`.
 
 ## Calling HTTP services
 
@@ -276,6 +317,56 @@ the request is fixed by the approved definition and every run is recorded.
 
 When an instruction describes a request body, show the exact JSON. Prose such
 as "call it with an empty body" has led models to send `{"body": {}}`.
+
+Caching answers: an API entry may carry
+`"cache": {"ttl_seconds": 3600, "methods": ["GET"], "per_user": false}`
+(`ttl_seconds` 60 up to a year; `methods` GET, or GET and POST; optional
+`only_if_param_before_today` and `tz` to cache only requests about past
+days). Use it only for read-only answers that do not change for the same
+request. Write methods are refused when the instruction is saved (422), and an
+entry that uses a private credential needs `"per_user": true`. A cached answer
+says `"cache": "hit"` with `cached_at` and is not charged the tool's per-call
+price. Never cache an API whose answers contain secrets: cached bodies stay in
+database backups.
+
+## Outside content and write tools
+
+Two organization settings, both off unless the organization turns them on
+(`set_tool_safety`, owner or admin key):
+
+- `untrusted_egress`: once a conversation has read a web page or an outside
+  service's output (MCP, connected apps, another squad; `classes` picks
+  `web`, `external`, `sandbox`), its write tools ask a person first and do not
+  run in schedules or other unattended runs. There is no release inside that
+  conversation; a new conversation starts clean. `fence: true` also frames
+  that content as untrusted for the model (not for Claude models).
+- `mail_guard`: `observe` counts, `hide` keeps sign-in codes, password-reset
+  links and keys in mail results from the model (subject and sender stay). A
+  person can show them for 15 minutes in one conversation from the web app.
+  It guards against mistakes; it is not a security boundary.
+
+Turning either off, or narrowing it, loosens a safeguard: ask the user first.
+
+## Repositories
+
+`repo_clone` and `repo_push` (2026-12-13) work on GitHub repositories an owner
+or admin listed: `set_repo_tools(credential, repos, branch_prefix)`
+(`PUT /management/repo-tools`; `get_repo_tools` reads it; empty `repos`
+clears it). Order:
+
+1. Put a fine-grained GitHub token in Org Keys (only those repositories,
+   Contents read and write) and pass its NAME as `credential` — never the token.
+2. `set_repo_tools` with `repos` as `owner/name` (up to 20) and the branch
+   prefix (default `agent/`); a wrong body is 422 `invalid_repo_tools`.
+3. Give the agent the tools (they are never attached automatically).
+4. On GitHub, exclude `agent/**` branches from workflow triggers (or put the
+   secrets behind an Environment): a workflow on a pushed branch runs with the
+   repository's secrets. Pushes that change `.github/workflows/` are refused
+   unless the organization allows them (`allow_workflow_changes`, External
+   API only — the kit does not set it).
+
+`repo_push` always asks a person, cannot go on Always allow, and does not run
+inside schedules or workflows.
 
 ## Loops
 
@@ -429,3 +520,15 @@ agent's `tools`; they are not an MCP platform.
 - `sim_control` with `action="cancel"` stops a simulation. Results are at
   `https://junis.ai/team/simulations`, where each person sees only the
   simulations their own runs created.
+
+
+## Tools the platform adds or gates (2026-12-14)
+
+- **Agent browser** (`web_browser_*`, ten tools — six that act, four that read): take a snapshot first to get `[eN]` references, then click or type by reference. In `ask_before_write` organizations the acting ones show a confirmation card. Billed per second of use; viewing costs nothing; a person may take over a window.
+- **Human handoff**: `request_human` (an admin attaches it; the organization setting `human_handoff` must be on) hands the conversation to a person. Operators answer on the web or with `/handoffs/<id>/take|messages|release`; in Slack they answer in the thread.
+- **Secrets**: never paste a secret into a chat. An agent asks for one with `request_secret` (an admin attaches it) — the person gets a one-time link; or the person adds it under My Keys.
+- **Questions from MCP servers**: when a platform's `additional_config.elicitation` is on and the server speaks the new protocol, a question an MCP server asks while a tool runs comes as a confirmation card (`kind: "elicitation"`); answer it with `tool_confirmations[].elicitation: {<key>: {<field>: value}}` — never put a password or key there (such fields are refused). Unattended runs decline them.
+- **Tool policy v2**: rules may use `in`, `starts_with`, `glob` (`*` stays inside a path segment, `**` crosses), `not_grounded` (ask only), up to 200 rules, `profiles` and `options {hide_blocked, explain_denials}`; until the server opens v2 writes those answer 422 `tool_policy_v2_not_enabled`. Before saving, `POST /management/tool-safety/simulate {policy}` shows how many past decisions change; save with `if_match` = the `tool_policy_fingerprint` you read (409 `policy_changed` = someone changed it — read again). Matching strings in arguments is a convenience, not a security boundary.
+- **Plan check**: organizations with `plan_confirm` on show a plan card in the web chat before several or costly sub-agents run (approve, reject some, reject all); scheduled and API runs are not asked.
+- **Slash menu**: with `chat_slash_menu` on (web Team settings only), members type `/` in the chat to send to one agent for that turn or pick a skill assigned to the orchestrator (the server checks the assignment and tells the model; the model decides). An agent appears there only with a name, a description and visible answers.
+- **Live steering**: in organizations with live steering on, the web setting "Send messages into a running reply" chooses what Enter does while an answer runs (Cmd/Ctrl+Enter is always the other).

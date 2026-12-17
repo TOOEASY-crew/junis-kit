@@ -11,6 +11,8 @@ Read this when one agent needs what another produced, or when an agent
 - Do I need `{key?}`
 - Writing the receiver
 - Writing the sender
+- A structured envelope
+- Files between agents
 - Checking that data flowed
 
 ## Two channels
@@ -121,6 +123,40 @@ Do not write from general knowledge.
 - Do not use the cheapest model tier for agents whose whole job is to pass work
   on. They tend to hand over with empty text, and the receiver then runs on
   nothing.
+
+## A structured envelope
+
+When a later step must not lose facts on the way, give the producer an
+`output_schema` ([agent-settings.md](agent-settings.md), "Structured output")
+and an `output_key`, so the key holds parsed JSON instead of prose:
+
+```json
+{"type": "object",
+ "properties": {
+   "facts": {"type": "array", "items": {"type": "string"}},
+   "evidence": {"type": "array", "items": {"type": "string"}},
+   "uncertainties": {"type": "array", "items": {"type": "string"}},
+   "requested_next_action": {"type": ["string", "null"]}},
+ "required": ["facts", "evidence", "uncertainties", "requested_next_action"]}
+```
+
+The receiver reads it with `{key?}` and is told what each part is for: use
+only `facts` as facts, cite `evidence`, carry `uncertainties` into the answer
+instead of resolving them, and treat `requested_next_action` as a suggestion.
+Keep the same contract in the producer's instruction (one JSON object, no code
+fence). A whole example squad with this envelope:
+https://github.com/TOOEASY-crew/junis-kit/tree/main/examples/inbound-bridge
+
+## Files between agents
+
+Every agent of one conversation uses the same sandbox (`tools: ["sandbox"]`),
+because the sandbox belongs to the session. Large results (a table, a
+generated file) can pass as files instead of through `output_key`: the
+producer writes under `shared/` with a name that says what it is
+(`shared/sales_by_month.csv`) and names the path in its final text; the
+receiver reads that path. Agree the names in both instructions. The sandbox
+ends with the session, so anything worth keeping goes elsewhere before the
+run ends ([agent-tools.md](agent-tools.md), "Code and files in a sandbox").
 
 ## Checking that data flowed
 

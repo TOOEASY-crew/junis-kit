@@ -57,6 +57,15 @@ this works in remote shells and containers too.
 The new key is listed on `https://junis.ai/settings/api-keys` as "Junis kit-…".
 It lasts one year and counts toward the limit of five active keys.
 
+A short-lived key: `login --browser --short-lived` asks for a key that lasts
+24 hours and renews itself with a one-time refresh token stored next to it in
+the credential file (shortly before it ends, or when the platform rejects it).
+Two processes on the machine never renew it twice: one waits for the other.
+A platform that does not offer short-lived keys issues the usual key, and the
+result says so. If renewing fails for good (`refresh_rejected`,
+`refresh_unavailable`), the user logs in again. A key from `JUNIS_API_KEY` or
+pasted never renews. Without the flag nothing changes.
+
 A narrower key: `login --browser --scopes read-only` asks only for reading
 (sessions, agents, organizations, content, RAG, Knowledge and wiki reads),
 `--scopes operator` adds running squads and reading their results, and a
@@ -152,7 +161,9 @@ in each. Building and managing need the role OWNER or ADMIN.
 | You see | Meaning | What to do |
 | --- | --- | --- |
 | `not_logged_in` | No key stored | Run the first connection steps. |
-| 401, "Invalid or expired API key" | Key revoked, expired (keys last one year) or mistyped | Connect again (browser login makes a new key). |
+| 401, "Invalid or expired API key" | Key revoked, expired (a key lasts the days picked when it was made, one year by default; the API keys page shows the days left) or mistyped | Connect again (browser login makes a new key). |
+| 403 `ip_not_allowed` | The key is limited to allowed IP addresses and this request came from another one | Use the key from an allowed address. A hosted connection (the hosted Junis MCP server) needs a key without an IP list, or OAuth. An owner or admin sets or clears the list on the API keys page or with `PATCH /management/api-keys/<id> {"allowed_cidrs": [...] \| null}`. |
+| 429 `too_many_invalid_keys` | Too many wrong keys from this address | Show it, wait the `Retry-After` time, then fix the key. |
 | 403 `subscription_required`, `no_subscription`, `invalid_plan` | No active Basic or Pro plan | The user subscribes at `https://junis.ai/subscription`. Then retry. |
 | 402 `insufficient_credits` | The paying balance is empty. Credits belong to people: by default the organization owner pays for everyone | Credits are bought at `https://junis.ai/subscription`. "Organization credits are insufficient" or `billing_role: member` means the owner must add them. Schedules switched off for this reason must be enabled again. |
 | 403 `insufficient_scopes` | The key lacks a permission; the message lists `missing_scopes` | Personal key: the user adds them ("Add permissions", above) or connects again with browser login (it asks for every permission the skill uses that the platform offers). Organization key: an owner or admin makes a new one with those permissions picked (it cannot be extended). |
@@ -176,8 +187,21 @@ sessions and schedules.
 ## Disconnecting
 
 `logout` removes the stored key in use from this machine (`logout --profile
-<name>` removes another one), and any waiting browser-login request. Other
+<name>` removes another one), and any waiting browser-login request. A
+short-lived key's login is revoked on the platform first (`refresh_revoked`
+in the result). Other
 stored keys stay but are not used until
 named or logged in again. A key itself stays valid until the user revokes it on
 the API keys page. `uninstall --purge` removes the kit, every stored key and
 any waiting browser-login request.
+
+
+## Organization security and policies (2026-12-14)
+
+- **Two-step sign-in for admins and re-confirmation**: an owner turns them on (`PUT /management/security-policy {require_mfa_for_admins: true, step_up_auth: true}` — turning on only; the owner must have an authenticator app first, else 409 `enroll_first`). Admins without it get 14 days, then 403 `mfa_required` until they set it up in Settings › Security and sign in again.
+- **Company sign-in (SSO)** and **SCIM provisioning** are set up by an owner in the web Team settings only (Single sign-on: verify the domain with a DNS TXT record, connect the IdP with the secret as an Org Key name, sign in once with SSO, then Require SSO; SCIM: create the token there and give the IdP the SCIM address). A key cannot change sign-in.
+- **Admin policies** (`GET/PUT /management/policies`, scope `policies:read` / `policies:write`): settings an ordinary organization update does not change — it answers `not_applied` and points here. Conversation retention: preview (`POST /management/retention/preview {conversation_days}` → counts and a `confirm_token`) → enforce with the token inside the policy value; deletion starts after 7 days of observation and usage and billing records stay. A legal hold stops retention and organization deletion. Memory summary retention (2026-12-15, a separate policy `memory_summary_retention` `{days: 180|365|730|1095|1825, mode}`, owner only): preview with `POST /management/retention/preview {memory_summary_days}` (its own `confirm_token` — not interchangeable with the conversation one); it deletes each person's long-term memory summaries (the d0 file and monthly, quarterly and yearly summaries) not written for that long, keeps pinned memories, and the assistant then remembers less about those people. Same 7 days of observation, and nothing happens until the server runs the retention sweep.
+- **All protections in one read** (2026-12-16): `GET /management/policies?include=related` (hosted tool `get_org_policies(include_related=true)`) adds `related` — the other protections (tool policy, always allow, sandbox egress, API key lifetime, session lifetime …) with their current state and where each is changed (`change_at.web` / `change_at.external`). `active` = in effect on this server; `server_off` = the server switched it off whatever the setting; `org_flag_off` (tool rules and unattended approvals only) = confirmation cards are off for this organization, so calls that would ask are blocked; a row the key may not read is only `{key, title, restricted: true, required_scopes}` — name the scope, do not guess the value. Read only: change each with its own route or tool. A platform without it returns no `related` — say so, do not guess.
+- **Per-person spend limits** (`GET/PUT /management/spend-limits`): limits per role, a team limit, alerts and per-person overrides; a run at its limit stops before the next model call (it may go slightly over). A stopped schedule shows `[EXECUTION_PAUSED]`.
+- **API key checks**: `management_confirm_tokens: enforce` makes deletions and rollbacks through the API take a preview token (`POST /management/confirm-tokens` → show `summary` → send the change with `confirm_token`); give the `tools:confirm` scope only to a key that sends decisions a person made on their own screen, never to a key that runs agents.
+- `doctor` and `GET /key` show what the connected key may do and when it expires.

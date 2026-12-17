@@ -466,6 +466,13 @@ describe('shipped text', () => {
     assert.match(ci, /npm run check/);
     assert.match(ci, /18/);
     assert.match(ci, /20/);
+    // Every action is pinned to a 40-character commit SHA with the tag in a comment (a tag can be moved to other code).
+    for (const file of fs.readdirSync(path.join(REPO, '.github', 'workflows')).filter((f) => /\.ya?ml$/.test(f))) {
+      const text = fs.readFileSync(path.join(REPO, '.github', 'workflows', file), 'utf8');
+      for (const line of text.split('\n').filter((l) => /^\s*-?\s*uses:/.test(l))) {
+        assert.match(line, /uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40}\s+#\s*v\d/, `${file}: ${line.trim()}`);
+      }
+    }
     assert.match(fs.readFileSync(path.join(REPO, '.github', 'CODEOWNERS'), 'utf8'), /^\* @2easyjunmin @raytona$/m);
     assert.ok(fs.existsSync(path.join(REPO, '.github', 'ISSUE_TEMPLATE', 'bug_report.md')));
     const version = JSON.parse(fs.readFileSync(path.join(REPO, 'kit.json'), 'utf8')).version;

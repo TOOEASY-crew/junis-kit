@@ -9,11 +9,12 @@
 //     catalogue, for agents that load every tool schema into context.
 import readline from 'node:readline';
 import { KIT_VERSION, customHostWarning, resolveProfile } from './config.mjs';
-import { KitError } from './http.mjs';
+import { KitError, internalErrorJSON } from './http.mjs';
 import { SECRET_READ_TOOLS, destructiveApiReason, destructiveReason, secretReadReason } from './destructive.mjs';
 import { emptyTextFieldError } from './guards.mjs';
-import { wikiAppend, wikiGet, wikiLint, wikiList, wikiPut, wikiVerify } from './wiki.mjs';
+import { wikiAppend, wikiGet, wikiLint, wikiList, wikiLock, wikiPut, wikiRedact, wikiRuns, wikiUndoRun, wikiVerify } from './wiki.mjs';
 import { PROTOCOL_VERSION, READ_PREFIX, deriveAnnotations } from './mcp-remote.mjs';
+import { setHost, withCall } from './origin.mjs';
 import * as kit from './kit-tools.mjs';
 import { runStatus, seconds, startRun } from './run.mjs';
 
@@ -24,6 +25,7 @@ const MODERN_PROTOCOLS = ['2026-07-28'];
 const LEGACY_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 const SERVER_INFO_KEY = 'io.modelcontextprotocol/serverInfo';
+const CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
 const SERVER_INFO = { name: 'junis', title: 'Junis', version: KIT_VERSION };
 const UNSUPPORTED_PROTOCOL_VERSION = -32022;
 const LIST_TTL_MS = 5 * 60_000;
@@ -183,6 +185,9 @@ export const KIT_TOOLS = [
         max_llm_calls: { type: 'integer', minimum: 1, description: 'Cap on model calls (lower only).' },
         files: { type: 'array', items: { type: 'string' }, description: 'Local file paths to attach (5 at most, with file_urls).' },
         file_urls: { type: 'array', items: { type: 'string' }, description: 'Links of online files to attach.' },
+        max_cost_usd: { type: 'number', description: 'USD budget; stops before the next model call once reached.' },
+        session_metadata: { type: 'object', description: 'Your own string tags for the conversation.' },
+        contract: { type: 'object', description: 'Turn criteria; the answer carries a verdict.' },
       },
       required: ['message'],
       additionalProperties: false,
@@ -242,6 +247,7 @@ export const KIT_TOOLS = [
           items: { type: 'string' },
           description: 'output_key names that an earlier agent in the same run is known to write.',
         },
+        server: { type: 'boolean', description: 'Also the platform check (the reference).' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -252,18 +258,21 @@ export const KIT_TOOLS = [
   {
     name: 'junis_wiki',
     description:
-      'One wiki page, by file key. "get": content, version, sha256. "put": create or replace the whole page — empty content refused; an existing page is backed up under the kit home, written with the version read (a change in between = conflict) and read back; replacing an existing page needs confirmed=true after the user agreed. "append": add text to the end of an existing page (archived_to on rollover). "verify": a person checked the page today — text and version stay, the review timer restarts. "list" (no file_key): every page key with its annotation. "lint" (no file_key): read-only check of the whole wiki — review due, broken [[links]], orphans, empty pages, missing annotations, oversized pages.',
+      'One wiki page, by file key. "get": content, version, sha256. "put": create or replace the whole page — empty content refused; an existing page is backed up under the kit home, written with the version read (a change in between = conflict) and read back; replacing an existing page needs confirmed=true after the user agreed. "append": add text to the end of an existing page (archived_to on rollover). "verify": a person checked the page today — text and version stay, the review timer restarts. "list" (no file_key): every page key with its annotation. "lint" (no file_key): read-only check of the whole wiki — review due, broken [[links]], orphans, empty pages, missing annotations, oversized pages. "lock"/"unlock": a locked page refuses changes (409 page_locked: do not retry). "runs", "undo_run" (plan first), "redact": by session_id / version.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['get', 'put', 'append', 'verify', 'list', 'lint'] },
+        action: { type: 'string', enum: ['get', 'put', 'append', 'verify', 'list', 'lint', 'lock', 'unlock', 'runs', 'undo_run', 'redact'] },
         file_key: { type: 'string', description: 'Page key, e.g. "policies/returns" (not for list, lint).' },
         search: { type: 'string', description: 'list: keep keys that contain this text.' },
         content: { type: 'string', description: 'put: the whole page text. append: the text to add.' },
         annotation: { type: 'string', description: 'put: one-line description shown in the index. Kept when omitted.' },
         summary: { type: 'string', description: 'put: one-line note kept in the page history.' },
         min_chars: { type: 'integer', minimum: 1, description: 'put: refuse content shorter than this (guards against truncated text).' },
-        confirmed: { type: 'boolean', description: 'put: required as true, after the user agreed, when the page already exists.' },
+        confirmed: { type: 'boolean', description: 'put: required as true, after the user agreed, when the page already exists. Also undo_run, redact.' },
+        session_id: { type: 'string' },
+        version: { type: 'integer', minimum: 1 },
+        scope: { type: 'string', description: '"me": own pages.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -291,7 +300,7 @@ function needsConfirmation(reason) {
 }
 
 function errorResult(err) {
-  const payload = err instanceof KitError ? err.toJSON() : { error: 'internal', message: err.message };
+  const payload = err instanceof KitError ? err.toJSON() : internalErrorJSON(err);
   // The agent's next move after "not logged in" is always the same, so the
   // steps travel with the error instead of costing another call.
   if (err.code === 'not_logged_in' && !payload.detail) payload.detail = kit.setupSteps(resolveProfile());
@@ -658,17 +667,24 @@ export class Bridge {
         // Raw reads (session messages, run lists) can be megabytes: cut with a note like tool results.
         return clipResult(textResult(await kit.callApi({ ...rest, signal })));
       }
-      case 'junis_lint_instruction':
-        return textResult(kit.lint(args.text, { allowedKeys: args.allowed_keys || [] }));
+      case 'junis_lint_instruction': {
+        const local = kit.lint(args.text, { allowedKeys: args.allowed_keys || [] });
+        if (args.server !== true) return textResult(local);
+        return textResult({ local, server: await kit.lintOnServer(args.text, { allowedKeys: args.allowed_keys, signal }) });
+      }
       case 'junis_wiki': {
         if (args.action === 'lint') return clipResult(textResult(await wikiLint()));
         if (args.action === 'list') return clipResult(textResult(await wikiList({ search: args.search })));
+        if (args.action === 'runs') return clipResult(textResult(await wikiRuns({ sessionId: args.session_id, scope: args.scope })));
+        if (args.action === 'undo_run') return textResult(await wikiUndoRun(String(args.session_id || ''), { confirm: args.confirmed === true, scope: args.scope }));
         const fileKey = String(args.file_key || '');
         if (!fileKey) throw new KitError(`junis_wiki action ${JSON.stringify(args.action)} needs file_key`, { code: 'usage' });
         if (args.action === 'get') return clipResult(textResult(await wikiGet(fileKey)));
         if (args.action === 'append') return textResult(await wikiAppend(fileKey, { text: String(args.content ?? '') }));
         if (args.action === 'verify') return textResult(await wikiVerify(fileKey));
-        if (args.action !== 'put') throw new KitError(`junis_wiki action must be get, put, append, verify, list or lint, got ${JSON.stringify(args.action)}`, { code: 'usage' });
+        if (args.action === 'lock' || args.action === 'unlock') return textResult(await wikiLock(fileKey, args.action === 'lock'));
+        if (args.action === 'redact') return textResult(await wikiRedact(fileKey, args.version, { confirm: args.confirmed === true }));
+        if (args.action !== 'put') throw new KitError(`junis_wiki action must be get, put, append, verify, list, lint, lock, unlock, runs, undo_run or redact, got ${JSON.stringify(args.action)}`, { code: 'usage' });
         // The CLI's --yes is the bridge's confirmed=true; the same rule as junis_api for PUT.
         const flags = {
           text: String(args.content ?? ''),
@@ -808,6 +824,8 @@ export class Bridge {
       });
       return;
     }
+    // The host (the coding agent) the platform is told about (origin.mjs): a stateless client names itself in every request.
+    if (modern && params._meta?.[CLIENT_INFO_KEY]) setHost(params._meta[CLIENT_INFO_KEY]);
     // Stateless results must say what kind of result they are.
     const done = (result) => this.reply(id, modern ? { resultType: 'complete', ...result } : result);
 
@@ -829,6 +847,7 @@ export class Bridge {
         case 'initialize': {
           const requested = params.protocolVersion;
           this.legacySession = true;
+          if (params.clientInfo) setHost(params.clientInfo);
           const offer = this.relayServerSkills ? await this.serverOffer() : null;
           this.reply(id, {
             protocolVersion: LEGACY_PROTOCOLS.includes(requested) ? requested : PROTOCOL_VERSION,
@@ -868,7 +887,8 @@ export class Bridge {
                 }, PROGRESS_INTERVAL_MS)
               : null;
           try {
-            const result = await this.callTool(params.name, params.arguments || {}, controller.signal);
+            // One tool name and request id for every platform request this call makes, kit tools included.
+            const result = await withCall(params.name, () => this.callTool(params.name, params.arguments || {}, controller.signal));
             // A cancelled request gets no response.
             if (!controller.signal.aborted) done(result);
           } catch (err) {

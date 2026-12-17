@@ -219,6 +219,31 @@ lacks permission.
   again. Show the user the text and ask before approving: it becomes part of
   those agents' instructions. This arrived on 2026-11-30 and is still being
   revised: when a field differs from this, follow the response.
+- A data platform (Databricks, Snowflake, BigQuery, MotherDuck …): for
+  analytical queries attach the vendor's remote MCP server as an organization
+  platform (`streamable-http`, the token as
+  `auth_config={"headers": {"Authorization": "Bearer <token>"}}`), test it,
+  then pick its tools when linking (`set_agent_enabled_tools`; none picked
+  means every tool). Leave the write tools out: BigQuery `execute_sql` and
+  `cancel_job`, Databricks SQL `execute_sql`, MotherDuck `query_rw`. The web
+  app's "Runs any SQL" mark goes by the tool's name and can miss a write
+  tool. For a tool that starts a job and returns at once, keep the tool that
+  polls it. For administration or headless jobs, Composio is the route. Take
+  the address and tool names from the vendor's current MCP documentation.
+  Its queries are billed by the vendor to the customer's own account
+  (warehouse, serverless, AI functions); Junis charges no per-call fee for
+  the connection, while the agent's model calls are billed as usual.
+- A server the organization connects to as one service principal, with no
+  person signing in (machine-to-machine, Databricks and the like):
+  `set_mcp_sign_in(platform_id, grant="client_credentials", token_endpoint,
+  client_id, client_secret_name)`, the secret stored as an Org Key and passed
+  by its name, then `test_mcp_service_credentials(platform_id)` to get and
+  store a token now (the reply never holds it). If the token address is on
+  another host than the MCP server, list that host in `token_hosts` (422
+  `token_host_refused` otherwise). The server then sees every member as that
+  one account, with no per-person permissions: say so before choosing it. For
+  a server that publishes no sign-in metadata, people sign in with
+  `manual={"authorization_endpoint", "token_endpoint"}` instead.
 - Platforms of another organization cannot be linked. Create the platform again
   in the target organization.
 - Global platforms cannot be edited or deleted from here (404; the
@@ -229,6 +254,13 @@ lacks permission.
   `set_agent_enabled_tools(agent_id, link_type="mcp", link_id, tools)` and
   `set_agent_confirmation_tools`. `update_agent` keeps these selections for
   links that stay linked. Details: [improving.md](improving.md).
+- MCP Apps: a remote MCP tool can point to an app (a `ui://` resource). With
+  the organization's `mcp_apps` setting on (Team settings › Tool safety, or
+  `PUT /management/tool-safety/secret-handling {"mcp_apps": true}`), the web
+  chat shows that app as a card in a sandboxed frame; tools the app calls pass
+  the same confirmation rules as the agent's own calls. Remote platforms only.
+  The External API sees only the card's reference (`mcp_app` with `card_id`,
+  `uri`, `tool` on the `tool_completed` line), never the app itself.
 
 ## OAuth apps (Composio)
 
@@ -434,6 +466,12 @@ run commands, read and write files and drive a browser there.
 - Linking works while the device is offline; its tools attach only if it is
   online when a session starts.
 - Link devices to sub-agents. The orchestrator does not load device tools.
+- In an organization with ask before write (`ask_before_write`) on, the
+  device's browser and screen tools (`browser_click`, `browser_fill`,
+  `browser_evaluate`, `desktop_type` …) need confirmation too: a chat asks;
+  a schedule, a workflow step or an agent used as a tool does not run them. Device tools cannot be called from an
+  anonymous widget chat (2026-12-10). When the device shows "Update the junis
+  client", the user runs `npx junis@latest`.
 - An offline device is skipped without an error; the agent runs without those
   tools. Put a fallback in the instruction. For a schedule, list a device tool
   in `metadata.required_tools` so a run without it is marked
@@ -455,6 +493,14 @@ run commands, read and write files and drive a browser there.
   mode listens only on this machine by default (from `junis` 0.4.7), where
   any program on the machine can call it. `--host` opens it to the network
   behind a bearer token but over plain HTTP, so keep it off shared networks.
+- Meeting recordings: `npx junis transcribe <recording>` turns the recording
+  into text on the computer itself (whisper.cpp or `openai-whisper`, installed
+  by the user) and sends only the text; the browser then opens a new chat with
+  the transcript attached and the first request in the box, unsent. The
+  recording never leaves the machine. The organization's
+  `meeting_transcripts` setting must be on (otherwise 404). An app prepares
+  the same message with `POST /me/meeting-transcripts/prepare` and sends it
+  itself.
 
 ## Skills from outside
 
@@ -473,6 +519,20 @@ Then `assign_skill(agent_id, skill_id)`, or group skills with
 An import with `overwrite=true` replaces an existing skill of the same name;
 the user is asked first. An imported skill with a `scripts/` folder becomes a
 code skill by itself (runtime from the script files).
+
+Before importing, preview: `preview_skill_import(url | command |
+file_content_base64 + filename)` fetches the source and imports nothing. Show
+the user its `risk_hints` and `diff`; they are places to look at, not a
+verdict, and an empty list says nothing either way. Then import with the
+preview's `source_digest` as `expected_digest` (`expected_digests` for several
+skills, plus `expected_commit` for GitHub or `expected_version` for npm): the
+import takes exactly what was previewed, or answers 409 `source_changed` and
+writes nothing (preview again). An organization can require this before a
+skill is replaced (`skill_import_settings_set(true)`; 409 `preview_required`
+otherwise). `get_skill` shows where an imported skill came from
+(`source_commit`, `source_version`, `source_digest`); `source_modified: true`
+means it was edited or restored since, so those no longer describe its
+content.
 
 - Only LLM agents use skills.
 - The agent sees each skill's name and description and loads the body when it
@@ -528,3 +588,11 @@ in full; they stay as they are now. `status: "disabled"` or 409
 
 Build everything else regardless, and list the missing connection in the
 report.
+
+
+## Caller-run tools, A2A and calls between squads (2026-12-14)
+
+- **Caller-run tools**: an admin turns them on per agent (`PUT /management/client-tools {enabled, agents}`). Then a chat completion request may carry `client_tools` (≤16, 32 KB in all) and, when the agent calls one, the answer ends with `finish_reason: "tool_calls"` and `message.tool_calls` (the id is Junis's confirmation id; streams send `delta.tool_calls[].index` chunks and a `client_tool_call` line). Run the tool yourself and send the result as the last message of the same session: `{role: "tool", tool_call_id, content ≤60,000}` (`junis_error` for a failure). Send the tool list again with every request. Only `/v1/chat/completions` (with `target_agent_id` for one agent) takes them; errors: 404 `tool_call_not_found`, 409 `tool_call_expired` / `tool_call_already_handled`, 400 `client_tools_not_enabled(_for_agent)`, `client_tools_need_foreground`, `session_id_required`.
+- **A2A server**: an admin opens it (`PUT /management/a2a-server {enabled, card?}`, background tasks must be on). Other AI agents read the card at `card_url` and call `endpoint_url` with an `a2a:invoke` key; each message is one background task, billed like any conversation. To call another A2A agent from a squad, create an action connection of kind `a2a` (`{card_url, headers, allowed_hosts?}`); approving it pins the card's fingerprint.
+- **Calling another squad without waiting**: where the platform allows it, `call_another_squad(wait=false)` starts a background task in the target organization (its tasks must be on; otherwise `code: disabled` — call again with wait=true). The result `status: started` carries `task_id` and `session_id`; the answer later lands in the calling conversation as a `task_result` row (source `another_squad`). Never send the same request again.
+- **Data platform MCP servers**: choose the tools when linking (an empty selection links all of them) and turn write tools off.
