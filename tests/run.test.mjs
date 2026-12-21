@@ -106,10 +106,12 @@ describe('running a squad from the command line', () => {
   test('outside a terminal a single agent run returns within the wait with a followable id, and is never resent', async () => {
     // An agent's shell kills a command after about two minutes, so the command
     // line must answer within the wait it was given.
-    const { mock, kitHome, env } = await setup({ runDelayMs: 1500 });
+    // The run lasts long enough that a loaded machine's start-up time cannot reach it (a 1.5 s run against a
+    // 1.4 s bound passed or failed by how fast node started).
+    const { mock, kitHome, env } = await setup({ runDelayMs: 8000 });
     const started = Date.now();
     const result = await runCli(['run', 'digestwriter', 'slow', '--wait-seconds', '0.2'], { env, kitHome });
-    assert.ok(Date.now() - started < 1400, 'returned before the run finished');
+    assert.ok(Date.now() - started < 7000, 'returned before the run finished');
     assert.equal(result.json.status, 'running', result.stdout);
     assert.match(result.json.session_id, /^[0-9a-f-]{36}$/);
     assert.match(result.json.next_step, /Do not send the message again/);
@@ -240,11 +242,18 @@ describe('a key replaced while a command runs', () => {
   }
 
   async function waitWhileKeyChanges(env, { replaceFile }) {
-    const { mock, kitHome } = await setup({ runDelayMs: 1500 });
+    // The run stays open long enough for a slow machine, and the key changes only after `session wait` has asked
+    // once with the key it started with — a fixed 400 ms let a loaded machine finish the run (exit 0) or start the
+    // wait after the swap (it then read the new key), so the REREAD=0 case passed or failed by timing.
+    const { mock, kitHome } = await setup({ runDelayMs: 6000 });
     const first = await runCli(['run', 'orchestrator', 'long job', '--no-wait'], { env: { ...mock.env({ JUNIS_KIT_POLL_MS: '150' }), ...env }, kitHome });
     assert.equal(first.json.status, 'running');
-    const waiting = runCli(['session', 'wait', first.json.session_id, '--wait-seconds', '10'], { env: { ...mock.env({ JUNIS_KIT_POLL_MS: '150' }), ...env }, kitHome });
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    const statusRoute = `GET /sessions/${first.json.session_id}/status`;
+    const askedBefore = mock.state.requests.filter((r) => r.route === statusRoute).length;
+    const waiting = runCli(['session', 'wait', first.json.session_id, '--wait-seconds', '20'], { env: { ...mock.env({ JUNIS_KIT_POLL_MS: '150' }), ...env }, kitHome });
+    for (let i = 0; i < 200 && mock.state.requests.filter((r) => r.route === statusRoute).length <= askedBefore; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     mock.state.validKeys = new Set([NEW_KEY]);
     if (replaceFile) replaceStoredKey(kitHome, NEW_KEY);
     const waited = await waiting;
