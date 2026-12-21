@@ -26,16 +26,16 @@ claude plugin marketplace add TOOEASY-crew/junis-kit
 claude plugin install junis@junis-kit --scope user
 ```
 
-Every other supported agent on this machine, pinned to a release tag:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
-```
-
-The latest commit:
+Every other supported agent on this machine, from the latest commit:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
+```
+
+Pinned to a release tag (works once the `v0.2.0` tag is published; until then the line above):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
 ```
 
 `install.sh` registers the agents it finds. `--agents` takes a list of ids or `all`: Codex (`codex`),
@@ -46,9 +46,9 @@ uploaded once under Customize > Skills) and Claude Code (`claude-code`).
 
 ```bash
 # Print the plan and change no agent configuration
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --dry-run
 # Only some agents
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --agents codex,cursor
 # Skill only, for any agent that reads Agent Skills
 npx skills add TOOEASY-crew/junis-kit -g
 ```
@@ -297,15 +297,15 @@ you can do in the web app (plans, OAuth apps, publishing, team roles) are in
 
 | Agent | What is tested |
 | --- | --- |
-| Claude Code | Behaviour: 28 `claude plugin eval` cases in `evals/`, each run 3 times in real, isolated sessions against mocked Junis servers, with and without the plugin. Also `claude plugin validate .`, install tests and MCP handshake tests. |
+| Claude Code | Behaviour: 29 `claude plugin eval` cases in `evals/`, each run 3 times in real, isolated sessions against mocked Junis servers, with and without the plugin. Also `claude plugin validate .`, install tests and MCP handshake tests. |
 | Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode | Install and MCP handshake tests. No behaviour evals. |
 | VS Code (Copilot) | Install planning (dry run) and MCP handshake tests. |
 | Devin Desktop, Claude Desktop | MCP handshake tests. Their file locations are not tested. |
 
 Latest full eval run, November 4, 2026, on the skill as it was that day and the 20 cases that existed
-then. Later changes have not been re-measured, and the eight cases added since (five for Actions,
-`builds-a-front-end-only-app`, `improves-a-squad-from-its-ledger` and
-`measures-the-question-index-before-turning-it-on`) have not been run.
+then. Later changes have not been re-measured, and the nine cases added since (five for Actions,
+`builds-a-front-end-only-app`, `improves-a-squad-from-its-ledger`,
+`measures-the-question-index-before-turning-it-on` and `reads-a-long-run-through-the-reader`) have not been run.
 
 | Result | Cases |
 | --- | --- |

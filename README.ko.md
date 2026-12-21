@@ -26,16 +26,16 @@ claude plugin marketplace add TOOEASY-crew/junis-kit
 claude plugin install junis@junis-kit --scope user
 ```
 
-이 컴퓨터의 다른 지원 에이전트는 아래 명령으로 설치. 릴리스 태그에 고정한 설치임.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
-```
-
-최신 커밋으로 설치하려면 아래 명령.
+이 컴퓨터의 다른 지원 에이전트는 아래 명령으로 설치. 최신 커밋으로 설치함.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
+```
+
+릴리스 태그에 고정한 설치는 아래 명령(`v0.2.0` 태그가 게시된 뒤부터 동작 — 그 전에는 위 명령).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
 ```
 
 `install.sh`는 찾은 에이전트를 등록함. `--agents`에는 id 목록 또는 `all`을 지정: Codex(`codex`),
@@ -46,9 +46,9 @@ Desktop(`claude-desktop`, 설치기가 만든 `~/.junis-kit/dist/junis-skill.zip
 
 ```bash
 # 계획만 보여 주고 에이전트 설정은 바꾸지 않음
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --dry-run
 # 일부 에이전트만
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --agents codex,cursor
 # 스킬만 설치(Agent Skills를 읽는 모든 에이전트)
 npx skills add TOOEASY-crew/junis-kit -g
 ```
@@ -275,14 +275,15 @@ wait`)은 다른 창의 로그인으로 그사이 저장된 키를 이어서 씀
 
 | 에이전트 | 시험 내용 |
 | --- | --- |
-| Claude Code | 동작 평가: `evals/`의 `claude plugin eval` 사례 28개. 사례마다 실제로 격리된 세션에서 모의 주니스 서버를 상대로 플러그인을 켠 상태 및 끈 상태로 각 3회 실행. 그 밖에 `claude plugin validate .`, 설치 시험 및 MCP 핸드셰이크 시험 |
+| Claude Code | 동작 평가: `evals/`의 `claude plugin eval` 사례 29개. 사례마다 실제로 격리된 세션에서 모의 주니스 서버를 상대로 플러그인을 켠 상태 및 끈 상태로 각 3회 실행. 그 밖에 `claude plugin validate .`, 설치 시험 및 MCP 핸드셰이크 시험 |
 | Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode | 설치 시험 및 MCP 핸드셰이크 시험. 동작 평가 없음 |
 | VS Code (Copilot) | 설치 계획(dry run) 및 MCP 핸드셰이크 시험 |
 | Devin Desktop, Claude Desktop | MCP 핸드셰이크 시험. 설정 파일 위치는 시험하지 않음 |
 
 최근 전체 평가는 2026년 11월 4일, 그날 기준 스킬 및 당시 사례 20개로 실행. 이후 스킬 변경분은 다시
-측정하지 않았고, 그 뒤에 추가한 사례 8개(Actions 5개, `builds-a-front-end-only-app`,
-`improves-a-squad-from-its-ledger`, `measures-the-question-index-before-turning-it-on`)는 아직 실행하지 않음.
+측정하지 않았고, 그 뒤에 추가한 사례 9개(Actions 5개, `builds-a-front-end-only-app`,
+`improves-a-squad-from-its-ledger`, `measures-the-question-index-before-turning-it-on`,
+`reads-a-long-run-through-the-reader`)는 아직 실행하지 않음.
 
 | 결과 | 사례 |
 | --- | --- |
