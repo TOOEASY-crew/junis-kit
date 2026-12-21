@@ -26,16 +26,16 @@ claude plugin marketplace add TOOEASY-crew/junis-kit
 claude plugin install junis@junis-kit --scope user
 ```
 
-이 컴퓨터의 다른 지원 에이전트는 아래 명령으로 설치. 최신 커밋으로 설치함.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
-```
-
-릴리스 태그에 고정한 설치는 아래 명령(`v0.2.0` 태그가 게시된 뒤부터 동작 — 그 전에는 위 명령).
+이 컴퓨터의 다른 지원 에이전트는 아래 명령으로 설치. 릴리스 태그에 고정한 설치임.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
+```
+
+최신 커밋으로 설치하려면 아래 명령.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
 ```
 
 `install.sh`는 찾은 에이전트를 등록함. `--agents`에는 id 목록 또는 `all`을 지정: Codex(`codex`),
@@ -46,9 +46,9 @@ Desktop(`claude-desktop`, 설치기가 만든 `~/.junis-kit/dist/junis-skill.zip
 
 ```bash
 # 계획만 보여 주고 에이전트 설정은 바꾸지 않음
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
 # 일부 에이전트만
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
 # 스킬만 설치(Agent Skills를 읽는 모든 에이전트)
 npx skills add TOOEASY-crew/junis-kit -g
 ```

@@ -25,7 +25,7 @@ Fixes land on `main` and in the next release tag.
 
 | Version | Supported |
 | --- | --- |
-| The latest release tag (`v0.2.0` once published; until then `v0.1.0` is the latest tag and `main` is the supported install) | Yes |
+| The latest release tag (`v0.2.0`) | Yes |
 | `main` | Yes. Every commit on `main` reaches plugin users. For a fixed version, install with `install.sh` and a tag (`JUNIS_KIT_REF`). |
 | Older tags | No: move to the latest tag |
 

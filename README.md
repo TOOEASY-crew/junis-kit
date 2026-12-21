@@ -26,16 +26,16 @@ claude plugin marketplace add TOOEASY-crew/junis-kit
 claude plugin install junis@junis-kit --scope user
 ```
 
-Every other supported agent on this machine, from the latest commit:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
-```
-
-Pinned to a release tag (works once the `v0.2.0` tag is published; until then the line above):
+Every other supported agent on this machine, pinned to a release tag:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh
+```
+
+The latest commit:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh
 ```
 
 `install.sh` registers the agents it finds. `--agents` takes a list of ids or `all`: Codex (`codex`),
@@ -46,9 +46,9 @@ uploaded once under Customize > Skills) and Claude Code (`claude-code`).
 
 ```bash
 # Print the plan and change no agent configuration
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --dry-run
 # Only some agents
-curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/main/install.sh | sh -s -- --agents codex,cursor
+curl -fsSL https://raw.githubusercontent.com/TOOEASY-crew/junis-kit/v0.2.0/install.sh | JUNIS_KIT_REF=v0.2.0 sh -s -- --agents codex,cursor
 # Skill only, for any agent that reads Agent Skills
 npx skills add TOOEASY-crew/junis-kit -g
 ```
