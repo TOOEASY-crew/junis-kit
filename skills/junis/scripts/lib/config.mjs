@@ -302,8 +302,44 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// One refresh at a time on this machine. The lock is held for at most two HTTP requests (≤ 17 s); a lock older than
-// 45 seconds was left by a process that died.
+// One refresh at a time on this machine. The lock is held for at most two HTTP requests (≤ 17 s). It names its holder
+// (pid, host, a nonce): a lock whose holder died on this host (SIGKILL, OOM — the finally never ran) is taken over at once,
+// so the next command replays the spent token while the platform's 10-second grace still answers it with the same new
+// pair. A lock without a readable holder (an older kit, another host on a shared home) is stale after 45 seconds, and
+// a waiter waits longer than that, so it can always take such a lock over (2026-12-21: it gave up at 40 s, never).
+export const REFRESH_LOCK_TIMING = Object.freeze({ staleMs: 45_000, waitMs: 50_000 });
+let lockTiming = REFRESH_LOCK_TIMING;
+// Tests only: shorter waits. Called with nothing, back to the real timing.
+export function setRefreshLockTimingForTests(timing) {
+  lockTiming = timing ? { ...REFRESH_LOCK_TIMING, ...timing } : REFRESH_LOCK_TIMING;
+}
+
+function readLockText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+// true only when the holder is surely gone: same host, a pid that is not ours, and no such process.
+function lockHolderDead(text) {
+  let holder;
+  try {
+    holder = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!holder || holder.host !== os.hostname() || !Number.isInteger(holder.pid) || holder.pid <= 0) return false;
+  if (holder.pid === process.pid) return false;
+  try {
+    process.kill(holder.pid, 0);
+    return false; // alive (or a reused pid): fall back to the age rule
+  } catch (err) {
+    return err.code === 'ESRCH'; // EPERM = alive under another user
+  }
+}
+
 async function withRefreshLock(fn) {
   const lock = `${credentialsPath()}.refresh.lock`;
   try {
@@ -312,20 +348,39 @@ async function withRefreshLock(fn) {
     if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) return fn();
     throw err;
   }
-  const deadline = Date.now() + 40_000;
+  const mine = JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: `${Date.now()}-${Math.random().toString(36).slice(2)}` });
+  const deadline = Date.now() + lockTiming.waitMs;
   let held = false;
   while (!held) {
     try {
-      fs.closeSync(fs.openSync(lock, 'wx', 0o600));
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, mine);
+      } finally {
+        fs.closeSync(fd);
+      }
       held = true;
     } catch (err) {
       if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) return fn();
       if (err.code !== 'EEXIST') throw err;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 45_000) {
+        const seen = readLockText(lock);
+        // An empty file is a holder between create and write: only the age rule may take it.
+        const stale = (seen && lockHolderDead(seen)) || Date.now() - fs.statSync(lock).mtimeMs > lockTiming.staleMs;
+        if (stale) {
           const aside = `${lock}.${process.pid}.${Date.now()}.stale`;
           fs.renameSync(lock, aside);
+          if (seen !== null && readLockText(aside) !== seen) {
+            // Another process took the stale lock over between our read and our move: what we moved is its live
+            // lock. Put it back unless a third one already holds the name.
+            try {
+              fs.linkSync(aside, lock);
+            } catch {
+              // someone holds it now: they wait on each other as before
+            }
+          }
           fs.rmSync(aside, { force: true });
+          continue;
         }
       } catch {
         // gone already, or another process moved it first
@@ -342,7 +397,8 @@ async function withRefreshLock(fn) {
   try {
     return await fn();
   } finally {
-    fs.rmSync(lock, { force: true });
+    // Only our own lock: one taken over from us (we ran past the stale age) belongs to its new holder.
+    if (readLockText(lock) === mine) fs.rmSync(lock, { force: true });
   }
 }
 
@@ -381,6 +437,7 @@ export async function freshKeyFor(profile, host, currentKey, { force = false, no
   const found = ready(saved);
   if (found !== null) return found;
   if (!saved.refresh_token || saved.api_base !== profile.api_base) return '';
+  const stillValid = Date.parse(saved.key_expires_at || '') > now();
   return withRefreshLock(async () => {
     saved = pick();
     const again = ready(saved);
@@ -440,6 +497,11 @@ export async function freshKeyFor(profile, host, currentKey, { force = false, no
       });
     }
     return '';
+  }).catch((err) => {
+    // (2026-12-21) The lock stayed busy past the wait. While the key still works, keep using it — the renewal is the
+    // next request's job — instead of failing a command that needed no renewal yet.
+    if (err?.code === 'refresh_busy' && !force && stillValid) return '';
+    throw err;
   });
 }
 

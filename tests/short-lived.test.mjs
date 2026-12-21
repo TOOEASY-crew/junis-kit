@@ -7,7 +7,9 @@ import { after, beforeEach, describe, test } from 'node:test';
 import path from 'node:path';
 import { runCli, tempDir } from './helpers/harness.mjs';
 import { startMockJunis } from './helpers/mock-junis.mjs';
-import { freshKeyFor, loadStore, refreshDue, refreshUrl, resolveProfile, revokeRefreshToken, saveProfile, credentialsPath } from '../skills/junis/scripts/lib/config.mjs';
+import { freshKeyFor, loadStore, refreshDue, refreshUrl, resolveProfile, revokeRefreshToken, saveProfile, credentialsPath, REFRESH_LOCK_TIMING, setRefreshLockTimingForTests } from '../skills/junis/scripts/lib/config.mjs';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { ExternalApi } from '../skills/junis/scripts/lib/api.mjs';
 
 const OLD = 'jns_user_testkeyold0123456789abcdefgh';
@@ -74,6 +76,7 @@ function profileFor(apiBase) {
 }
 
 beforeEach(() => {
+  setRefreshLockTimingForTests();
   process.env.JUNIS_KIT_HOME = tempDir();
   for (const name of ['JUNIS_API_KEY', 'JUNIS_PROFILE', 'JUNIS_KIT_AUTH_REREAD', 'JUNIS_ORG_ID']) delete process.env[name];
 });
@@ -258,5 +261,94 @@ describe('login --browser --short-lived', () => {
     const saved = loadStore().profiles.default;
     assert.equal(saved.api_key, key);
     assert.equal(saved.refresh_token, 'jns_rt_next1');
+  });
+});
+
+// (2026-12-21) A renewal killed mid-way (SIGKILL, OOM: the platform rotated, the answer never arrived, the finally never
+// ran) leaves its lock and the spent token behind. Measured before: the next command waited 40 s and failed with
+// refresh_busy although the key still worked, and the one after broke the lock at 45 s and replayed the token outside
+// the platform's 10-second grace — the whole login revoked and logged as theft.
+describe('a renewal lock left behind', () => {
+  const lockPath = () => `${credentialsPath()}.refresh.lock`;
+  const exitedPid = () => new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-e', '']);
+    child.on('exit', () => resolve(child.pid));
+  });
+  const liveChild = () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+    return child;
+  };
+  const holder = (pid, host = os.hostname()) => JSON.stringify({ pid, host, nonce: 'x' });
+
+  test('the real timing lets a waiter outlast the stale age', () => {
+    assert.ok(REFRESH_LOCK_TIMING.waitMs > REFRESH_LOCK_TIMING.staleMs);
+    assert.ok(REFRESH_LOCK_TIMING.staleMs > 17_000);   // longer than a live holder's two requests
+  });
+
+  test('a lock whose holder died on this host is taken over at once and the token replayed inside the grace', async () => {
+    const { state, apiBase } = await platform({ dropFirstResponse: true });
+    store(apiBase);
+    // The dead holder's renewal: the platform rotated, the answer was lost.
+    await assert.rejects(fetch(apiBase.replace('/api/external', '/api/public/api-keys/refresh'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: 'jns_rt_first' }),
+    }));
+    fs.writeFileSync(lockPath(), holder(await exitedPid()), { mode: 0o600 });
+    const started = Date.now();
+    const key = await freshKeyFor(profileFor(apiBase), { field: 'api_base', url: apiBase }, OLD);
+    assert.ok(Date.now() - started < 3_000, 'no wait on a dead holder');
+    assert.equal(key, 'jns_user_testkeynew10123456789abcdefg');   // the grace copy: the same pair, no revocation
+    assert.deepEqual(state.refreshes, ['jns_rt_first', 'jns_rt_first']);
+    assert.equal(loadStore().profiles.default.refresh_token, 'jns_rt_next1');
+    assert.equal(fs.existsSync(lockPath()), false);
+  });
+
+  test('a live holder is waited for; past the wait a still-working key is kept instead of failing', async () => {
+    setRefreshLockTimingForTests({ staleMs: 60_000, waitMs: 300 });
+    const { state, apiBase } = await platform();
+    store(apiBase);
+    const child = liveChild();
+    try {
+      fs.writeFileSync(lockPath(), holder(child.pid), { mode: 0o600 });
+      assert.equal(await freshKeyFor(profileFor(apiBase), { field: 'api_base', url: apiBase }, OLD), '');
+      assert.deepEqual(state.refreshes, []);
+      assert.equal(fs.readFileSync(lockPath(), 'utf8'), holder(child.pid));   // the holder's lock is left alone
+      // forced (the platform has just refused the key): there is nothing to fall back on
+      await assert.rejects(freshKeyFor(profileFor(apiBase), { field: 'api_base', url: apiBase }, OLD, { force: true }),
+        (err) => err.code === 'refresh_busy');
+    } finally {
+      child.kill();
+    }
+  });
+
+  test('a lock with no readable holder (an older kit, another host) is taken over after the stale age, within the wait', async () => {
+    setRefreshLockTimingForTests({ staleMs: 200, waitMs: 1_500 });
+    const { state, apiBase } = await platform();
+    store(apiBase);
+    for (const text of ['', holder(await exitedPid(), 'another-host')]) {
+      fs.writeFileSync(lockPath(), text, { mode: 0o600 });
+      store(apiBase, { refresh_token: state.n ? `jns_rt_next${state.n}` : 'jns_rt_first', api_key: state.n ? `jns_user_testkeynew${state.n}0123456789abcdefg` : OLD });
+      const current = loadStore().profiles.default.api_key;
+      const started = Date.now();
+      const key = await freshKeyFor(profileFor(apiBase), { field: 'api_base', url: apiBase }, current);
+      assert.ok(Date.now() - started >= 150, 'not before the stale age');
+      assert.match(key, /^jns_user_testkeynew/);
+      assert.equal(fs.existsSync(lockPath()), false);
+    }
+    assert.equal(state.refreshes.length, 2);
+  });
+
+  test('a holder that outran the stale age does not delete the lock of the process that took over', async () => {
+    setRefreshLockTimingForTests({ staleMs: 100, waitMs: 2_000 });
+    const { apiBase } = await platform({ delayMs: 400 });
+    store(apiBase);
+    const a = freshKeyFor(profileFor(apiBase), { field: 'api_base', url: apiBase }, OLD);
+    await new Promise((r) => setTimeout(r, 50));
+    // Another process takes the (now stale-looking) lock over while A's request is still out.
+    await new Promise((r) => setTimeout(r, 150));
+    const other = holder(process.pid + 1_000_000);
+    fs.rmSync(lockPath(), { force: true });
+    fs.writeFileSync(lockPath(), other, { mode: 0o600 });
+    await a;
+    assert.equal(fs.readFileSync(lockPath(), 'utf8'), other);
   });
 });
