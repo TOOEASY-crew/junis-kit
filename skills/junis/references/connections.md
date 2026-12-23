@@ -225,10 +225,29 @@ lacks permission.
   `auth_config={"headers": {"Authorization": "Bearer <token>"}}`), test it,
   then pick its tools when linking (`set_agent_enabled_tools`; none picked
   means every tool). Leave the write tools out: BigQuery `execute_sql` and
-  `cancel_job`, Databricks SQL `execute_sql`, MotherDuck `query_rw`. The web
+  `cancel_job`, MotherDuck `query_rw` (or use a Read Scaling token). The web
   app's "Runs any SQL" mark goes by the tool's name and can miss a write
   tool. For a tool that starts a job and returns at once, keep the tool that
-  polls it. For administration or headless jobs, Composio is the route. Take
+  polls it. Per vendor (checked with real accounts on 2026-12-23):
+  - Databricks SQL (`https://<workspace>/ai-gateway/mcp-services/system.ai.dbsql`;
+    the older `/api/2.0/mcp/sql` answers NOT_FOUND unless a preview is on)
+    offers only `execute_sql` and `poll_sql_result`, with no read-only SQL
+    tool. Keep both, use a token whose owner can only read (SELECT grants),
+    and put `execute_sql` under Ask before running.
+  - Snowflake: the address is
+    `https://<org>-<account>.snowflakecomputing.com/api/v2/databases/<db>/schemas/<schema>/mcp-servers/<name>`
+    (the two names are in the web address `app.snowflake.com/<org>/<account>`).
+    A service user's token only works under a network policy that allows
+    Junis's outbound addresses; give the SQL tool `read_only: true`.
+  - BigQuery: no token. Each person signs in with Google. Google offers no
+    automatic registration: the customer creates a Web OAuth client in their
+    Google Cloud project with the redirect address `check_mcp_sign_in`
+    returns, an owner stores its secret as an Org Key, then
+    `set_mcp_sign_in(platform_id, client_id=…, client_secret_name=…)`; each
+    member then signs in from Team › MCP & Skills › My Credentials. Queries
+    run and are billed in the project passed as `projectId`: tell the agent
+    the customer's own project ID. Passing a public dataset's project fails
+    with Access Denied. For administration or headless jobs, Composio is the route. Take
   the address and tool names from the vendor's current MCP documentation.
   Its queries are billed by the vendor to the customer's own account
   (warehouse, serverless, AI functions); Junis charges no per-call fee for
