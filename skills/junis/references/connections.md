@@ -240,9 +240,15 @@ lacks permission.
   store no token on the platform and each member adds theirs under My
   Credentials (an app user through a connect link). A person's own
   credential is used only in that person's turns, and a person without one
-  gets no tools from that server (two people checked on 2026-12-23). The
+  gets no tools from that server (two people checked on 2026-12-23; on a
+  row-filtered Databricks table the same question gave each of two
+  identities only their own rows). The
   public guide is `https://docs.junis.ai/guides/mcp/data-platforms`.
   Per vendor (checked with real accounts on 2026-12-23):
+  - Databricks Genie (`https://<workspace>/ai-gateway/mcp-services/system.ai.genie_one_mcp`,
+    no `?o=` needed): keep `genie_ask` and `genie_poll_response`. Each poll
+    is another model call (seven for one question in our run), so prefer
+    the SQL server when the agent can write the query.
   - Databricks SQL (`https://<workspace>/ai-gateway/mcp-services/system.ai.dbsql`;
     the older `/api/2.0/mcp/sql` answers NOT_FOUND unless a preview is on)
     offers only `execute_sql` and `poll_sql_result`, with no read-only SQL
