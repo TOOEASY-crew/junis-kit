@@ -268,9 +268,10 @@ describe('documents state the numbers their sources of truth give', () => {
     lazyKb: kb(lazyTools),
     references: references.length,
     // The hosted guide is not in this repository, so its size cannot be computed here. It was measured from the
-    // hosted server's source (the guide text, in characters, rounded to thousands) on 2026-12-15: 163,824 (final magic sync, 530 tools).
+    // hosted server's source (the guide text, in characters, rounded to thousands) on 2026-12-23: 165,804 (phone number tools, 535 tools).
+    // Earlier: 163,824 on 2026-12-15 (530 tools).
     // Measure it again whenever the catalogue fixture is refreshed; this constant keeps every document on one figure.
-    guideK: 164,
+    guideK: 166,
   };
   const DOCUMENTS = ['README.md', 'README.ko.md', 'AGENTS.md', 'GEMINI.md', 'SECURITY.md', 'docs/ARCHITECTURE.md', 'docs/METHODOLOGY.md', 'docs/CAPABILITIES.md'];
 

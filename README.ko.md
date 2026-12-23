@@ -180,7 +180,7 @@ https://example.com/blog 를 매주 월요일 요약하는 스쿼드 만들고 �
 | 구성 | 역할 |
 | --- | --- |
 | 스킬(`skills/junis/`) | 운영 규칙, 알려진 함정 및 작업 종류별 참조 문서 21개 |
-| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 530개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
+| 로컬 MCP 브리지(`junis.mjs mcp`) | 에이전트를 호스팅 주니스 MCP 서버(도구 535개) 및 External API에 연결. 키는 `~/.junis-kit/credentials.json`에 두거나 `JUNIS_API_KEY`에서 읽음. 긴 실행의 상태를 계속 조회하고 플랫폼 오류를 다음 할 일로 바꿈 |
 | 설치기(`install.sh`, `junis.mjs install`) | 이 컴퓨터의 코딩 에이전트를 찾아 각각에 스킬 및 MCP 서버를 등록 |
 
 `skills/junis/scripts/junis.mjs` 및 `lib/` 모듈이 명령줄 도구, 브리지 및 설치기 역할을 맡음. Node.js

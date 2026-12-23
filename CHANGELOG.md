@@ -6,6 +6,13 @@ release tags users pin with `JUNIS_KIT_REF`.
 
 ## [Unreleased]
 
+- 2026-12-23 (hosted sync): the hosted catalogue fixture is 535 tools (~771 KB; hosted guide 166 K characters). New hosted
+  tools for phone numbers: `vouch_phone_call_number` (a number the organization verified for one of its people) and, for one app
+  user, `get_app_user_phone` / `send_app_user_phone_code` / `verify_app_user_phone_code` / `delete_app_user_phone`.
+  `set_phone_call_settings` takes the call-any-number and incoming-call keys. `references/agent-settings.md` says how a number is
+  set up (one per person per organization), that an organization admin turns calls on without a platform operator, and that
+  agreeing to calls stays the person's own step.
+
 ## [0.2.0] - 2026-12-21
 
 ### Late changes (2026-12-14 to 2026-12-21)

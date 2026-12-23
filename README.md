@@ -194,7 +194,7 @@ the key in one file, shapes the tool list per agent and returns a session id to 
 | Part | Role |
 | --- | --- |
 | Skill (`skills/junis/`) | Operating rules, known traps and 21 reference files, one per kind of job |
-| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (530 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
+| Local MCP bridge (`junis.mjs mcp`) | Connects the agent to the hosted Junis MCP server (535 tools) and the External API. Keeps the key in `~/.junis-kit/credentials.json` (or reads `JUNIS_API_KEY`), follows long runs and turns platform errors into next steps |
 | Installer (`install.sh`, `junis.mjs install`) | Finds the coding agents on this machine and registers the skill and the MCP server with each |
 
 `skills/junis/scripts/junis.mjs` and its `lib/` modules are the command line, the bridge and the
