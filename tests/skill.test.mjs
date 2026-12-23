@@ -464,6 +464,25 @@ describe('repository hygiene', () => {
   });
 });
 
+// `assets/data-platform/SKILL.md` is a copy of app/domains/skills/skill_bundle/data-platform/SKILL.md in the Junis
+// repository. The same hash is pinned there (app/tests/unit/test_data_platform_mcp_guide_2026_12_10.py). To update:
+// copy the file from the Junis repository unchanged and put the new SHA-256 below.
+describe('the data-platform skill matches the platform', () => {
+  const DATA_PLATFORM_SKILL_SHA256 = 'a5b3dacb40da70d0296610ae2b310251370bb0345ce9d1fe882f6cc5784a7d3f';
+  const DIR = path.join(SKILL_DIR, 'assets', 'data-platform');
+
+  test('the folder holds SKILL.md only, unchanged', () => {
+    assert.deepEqual(fs.readdirSync(DIR), ['SKILL.md']);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(DIR, 'SKILL.md'))).digest('hex'), DATA_PLATFORM_SKILL_SHA256);
+  });
+
+  test('connections.md says how to import it', () => {
+    const text = fs.readFileSync(path.join(SKILL_DIR, 'references', 'connections.md'), 'utf8');
+    assert.ok(text.includes('assets/data-platform/'));
+    assert.ok(text.includes('import_skill_from_upload'));
+  });
+});
+
 // The `window.junis` instruction text and the `space-builder` bundle are copies of files in the Junis repository
 // (app/docs/HTML_PREVIEW_PUBLISH_RUNTIME.md section 7 and app/domains/spaces/skill_bundle/space-builder/). The same
 // hash is pinned there (app/tests/unit/test_space_builder_skill_2026_11_19.py) and in junis-magic, so an edit in

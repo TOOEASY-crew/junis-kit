@@ -228,7 +228,21 @@ lacks permission.
   `cancel_job`, MotherDuck `query_rw` (or use a Read Scaling token). The web
   app's "Runs any SQL" mark goes by the tool's name and can miss a write
   tool. For a tool that starts a job and returns at once, keep the tool that
-  polls it. Per vendor (checked with real accounts on 2026-12-23):
+  polls it. `assets/data-platform/` in this skill holds a Junis skill with
+  the rules such an agent needs (read only, list tables first, aggregate,
+  poll until a job is final, say when a result was cut off): zip the folder
+  so the archive holds `data-platform/SKILL.md`
+  (`cd assets && zip -r data-platform.zip data-platform`),
+  `import_skill_from_upload` with that ZIP (or "Upload ZIP" at
+  `https://junis.ai/team/skills`), then `assign_skill(agent_id, skill_id)`.
+  Without the skill, write the same rules into the agent's instruction. A
+  credential can be one shared token on the platform, or each person's own:
+  store no token on the platform and each member adds theirs under My
+  Credentials (an app user through a connect link). A person's own
+  credential is used only in that person's turns, and a person without one
+  gets no tools from that server (two people checked on 2026-12-23). The
+  public guide is `https://docs.junis.ai/guides/mcp/data-platforms`.
+  Per vendor (checked with real accounts on 2026-12-23):
   - Databricks SQL (`https://<workspace>/ai-gateway/mcp-services/system.ai.dbsql`;
     the older `/api/2.0/mcp/sql` answers NOT_FOUND unless a preview is on)
     offers only `execute_sql` and `poll_sql_result`, with no read-only SQL
